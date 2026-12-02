@@ -457,6 +457,10 @@ which read as a pentagon rather than a network.
 Rejected: a link hidden in a bio word, the final full stop of a paragraph, a
 `w-e-b` key sequence. All either too hidden or too cute.
 
+The constellation is also the site's icon (`public/favicon.svg`), Sara's pick on 2026-12-02
+from three tiles: ink on white with the hub dot blue, heavier than the menu glyph so it holds at
+16px. It replaced a stock clip-art cube of coloured dots.
+
 ## Content
 
 The graph needs roughly 15–20 items to feel inhabited. At six it produces two

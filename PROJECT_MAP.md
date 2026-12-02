@@ -21,6 +21,7 @@ builds always use `public/threads/items.json`.
 | `src/assets/base.css` | **the palette.** One site token set (`--page-*`, `--accent-blue`, `--page-sans`/`--page-serif`, `--page-max`/`--page-gutter`), then the `--t-*` type colours; legacy Vue-scaffold tokens below. See `DESIGN.md` |
 | `src/assets/main.css` | imports `base.css`, plus global link styles |
 | `vue.config.js` | build config; `publicPath: '/'`, page title; the dev server's `/__drafts/` route for `?preview=` |
+| `public/favicon.svg` | **the icon**: the Threads constellation on a white tile. `node scripts/make-icons.mjs` renders `favicon.ico` and `apple-touch-icon.png` from it (headless Chrome) |
 
 ## Home page
 
