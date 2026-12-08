@@ -134,6 +134,17 @@ const zoomBy = factor => zoomAt(size.w / 2, (size.h - CONTROLS) / 2, factor, tru
 
 /* ── what is on show ──────────────────────────────────────────────────── */
 
+/* A satellite stands for its parent in focus and framing. Defined before
+   visibleIds, which reads it as soon as the graph mounts with a pin. */
+const parentOf = computed(() => {
+  const m = new Map()
+  for (const [parent, list] of props.satellites) for (const i of list) m.set(i.id, parent)
+  return m
+})
+const famId = id => parentOf.value.get(id) || id
+/* The same, before visibility: a pinned talk keeps its paper on show. */
+const parentOfAll = parentOf
+
 const level = computed(() => levelAtZoom(cam.k / fitScale.value, counts.value.length))
 /* The top of the ranking for this zoom, plus whatever is pinned, previewed,
    hovered or focused, and everything the pin links to: those stay on show
@@ -265,16 +276,6 @@ const points = computed(() => new Map(layout.value.nodes.map(n => {
   const p = toScreen(n)
   return [n.id, { id: n.id, x: p.x, y: p.y, r: n.r }]
 })))
-
-/* A satellite stands for its parent in focus and framing. */
-const parentOf = computed(() => {
-  const m = new Map()
-  for (const [parent, list] of props.satellites) for (const i of list) m.set(i.id, parent)
-  return m
-})
-const famId = id => parentOf.value.get(id) || id
-/* The same, before visibility: a pinned talk keeps its paper on show. */
-const parentOfAll = parentOf
 
 /* The families whose copies are fanned out and labelled: the pinned one,
    and the one hovered or previewed, so pointing at something else never
