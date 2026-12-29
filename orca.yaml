@@ -1,0 +1,5 @@
+# What the Orca IDE runs in a new workspace of this repo. Not part of the site.
+scripts:
+  setup: |
+    npm ci --no-audit --no-fund --loglevel=error
+setupAgentStartupPolicy: wait-for-setup
