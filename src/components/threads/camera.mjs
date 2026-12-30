@@ -7,7 +7,7 @@ const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v))
 /* The most a pin zooms in, as a share of the zoom now and of the fit. It
    stays under the 1.3× that crosses a detail step, so pinning from the
    fitted view never brings in new dots. */
-export const PIN_ZOOM = 1.25
+export const PIN_ZOOM = 1.12
 
 /* Where the camera goes when an item is pinned: a small zoom about the item
    itself, so it stays under the pointer, then only the slide needed to bring

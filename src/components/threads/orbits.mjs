@@ -88,8 +88,8 @@ const FAN_GAP = 9      // the dot's edge to a copy's edge
 const COPY_GAP = 3     // between neighbouring copies
 
 /* Copies fanned out: an arc just outside the dot, starting lower left and
-   stepping clockwise. */
-export function fanPoints(parent, count) {
+   stepping clockwise; mirrored to the right when the name is on the left. */
+export function fanPoints(parent, count, mirror = false) {
   const r = parent.r
   const d = 2 * r + FAN_GAP
   const chord = 2 * r + COPY_GAP
@@ -97,7 +97,7 @@ export function fanPoints(parent, count) {
   const out = []
   for (let i = 0; i < count; i++) {
     const a = (3 * Math.PI) / 4 + i * step
-    out.push({ x: parent.x + Math.cos(a) * d, y: parent.y + Math.sin(a) * d })
+    out.push({ x: parent.x + Math.cos(a) * d * (mirror ? -1 : 1), y: parent.y + Math.sin(a) * d })
   }
   return out
 }

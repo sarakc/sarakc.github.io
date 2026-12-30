@@ -302,7 +302,8 @@ adjustment to focus and highlight things, in combination with subtle
 highlighting of the subgraph itself", after the map in her music library. The
 graph moves only to help you look at something, by a little, and goes back.
 
-- **A pin leans in.** At most 1.25× about the item itself, so it stays under
+- **A pin leans in.** At most 1.12× (1.25× at first; Sara asked
+  for less) about the item itself, so it stays under
   the pointer, sliding only when a link would be out of view. That is under the
   1.3× that crosses a detail step. One pin after another doesn't zoom again.
 - **Things step apart, a little.** The pinned item holds still; what it links
@@ -310,7 +311,8 @@ graph moves only to help you look at something, by a little, and goes back.
   pulled toward the pin: places still mean similarity.
 - **Clearing undoes it:** camera, dots and labels go back as they were, unless
   the map has been moved by hand since. A hand on the map always takes over.
-- **The subgraph is highlighted, the rest goes quiet.** The pin's lines are
+- **The subgraph is highlighted, the rest goes quiet.** A pin names itself and
+  what it links to; other names fade out until it is cleared. The pin's lines are
   blue, its links wear a fine blue ring, and lines among them keep their ink.
   The rest drops to about 40%, or 60% when only pointed at. With a pin set,
   pointing elsewhere adds to the picture and takes nothing away.
@@ -322,6 +324,23 @@ graph moves only to help you look at something, by a little, and goes back.
 
 The rules are pure functions in `camera.mjs` and `placeOnScreen`, checked by
 `check-threads` and `check-graph`.
+
+## Calm names (2026-12-30)
+
+Sara asked for labels that are "less chaotic and cluttered". This replaces the
+label parts of "Ink", "Before launch" and "Zoom" above: full titles, the
+year on its own line, the venue, eight positions and leaders at rest.
+
+- **One form:** the year in bold, then the short title on the same line, two
+  lines at most. The venue and the whole title are in the detail line. From 2×
+  the fit, titles are given whole where there is room.
+- **Two places:** right or left of the dot, level with it. Only what a pin
+  links to, and a paper's talks, may stand elsewhere so that they are named.
+- **The layout makes the room.** It is settled at the size it will be seen at
+  (`relax`), so names fit rather than being squeezed in afterwards. In a
+  window about 1,440px wide every work in the opening view is named, with a
+  laptop's short height too; `check-graph` holds it to that. A smaller window
+  leaves out the names that don't fit, and pointing at a dot shows its name.
 
 ## Where /threads comes from
 

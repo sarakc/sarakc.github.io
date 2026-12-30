@@ -1,8 +1,8 @@
 <script setup>
 import { ref, shallowRef, reactive, computed, watch, nextTick, onMounted, onUpdated, onBeforeUnmount } from 'vue'
 import {
-  layoutGraph, subLayout, levelCounts, levelAtZoom, zoomForLevel, rankItems, placeOnScreen, slots, labelSize, boxAt,
-  edgePath, ghostPath, kicker, labelVenue, TITLE_LINE, YEAR_LINE,
+  layoutGraph, subLayout, levelCounts, levelAtZoom, zoomForLevel, rankItems, placeOnScreen, slots, labelSize, restSize, boxAt,
+  edgePath, ghostPath, kicker, labelVenue, TITLE_LINE, TAG_GAP,
 } from './graph.mjs'
 import { restPoints, fanPoints } from './orbits.mjs'
 import { markFor } from './types.mjs'
@@ -282,7 +282,7 @@ function frameItem(id, { animate = true } = {}) {
     if (!lifted.has(m.id)) return { id: m.id, box: dot }
     /* Its name counts too, on the side where it now stands. */
     const s = sizes.value.get(m.id).short
-    const opts = slots({ x, y, r: m.r }, s, true)
+    const opts = slots({ x, y, r: m.r }, s)
     const o = opts.find(q => q.slot === lastSlots?.get(m.id)?.slot) ?? opts.find(q => q.slot === m.slot) ?? opts[0]
     const b = boxAt(o.lx, o.ly, o.anchor, s)
     return {
@@ -467,7 +467,7 @@ function copiesAt(P, fanned) {
     const p = P.get(parent)
     if (!p) continue
     const out0 = fanned.has(parent)
-    const at = out0 ? fanPoints(p, list.length) : restPoints(p, list.map(i => i.id))
+    const at = out0 ? fanPoints(p, list.length, nodeById.get(parent)?.slot === 1) : restPoints(p, list.map(i => i.id))
     out.set(parent, at.map((o, i) => ({
       id: list[i].id,
       item: list[i],
@@ -518,34 +518,39 @@ const screenEdges = computed(() => {
    layout's estimates. */
 const fontsReady = ref(0)
 let ctx = null
-function measured(n, lines) {
-  const est = labelSize(n, lines)
-  if (typeof document === 'undefined') return est
+function pen() {
+  if (typeof document === 'undefined') return null
   ctx ||= document.createElement('canvas').getContext('2d')
-  if (!ctx) return est
+  if (!ctx) return null
   const root = getComputedStyle(document.documentElement)
   const serif = root.getPropertyValue('--page-serif') || 'Georgia, serif'
   const sans = root.getPropertyValue('--page-sans') || 'sans-serif'
-  ctx.font = `14.5px ${serif}`
-  const titleW = Math.max(0, ...lines.map(l => ctx.measureText(l).width))
-  let kickerW = 0
-  if (n.kicker) {
-    const year = String(n.year || '')
-    const venue = n.venue ? `${year ? ' · ' : ''}${n.venue}` : ''
-    ctx.font = `600 12px ${sans}`
-    kickerW += ctx.measureText(year).width
-    ctx.font = `400 12px ${sans}`
-    kickerW += ctx.measureText(venue).width + (year + venue).length * 0.24
+  const width = (font, text) => { ctx.font = font; return ctx.measureText(text).width }
+  return {
+    title: t => width(`14.5px ${serif}`, t),
+    year: t => width(`600 12px ${sans}`, t) + t.length * 0.24,
+    venue: t => width(`400 12px ${sans}`, t) + t.length * 0.24,
   }
-  return { w: Math.ceil(Math.max(titleW, kickerW)) + 2, h: est.h }
+}
+/* A work's label: the year, then the title on the same line. */
+function measured(n, lines) {
+  const est = restSize(n, lines)
+  const w = pen()
+  if (!w) return est
+  const tag = n.tag ? (n.year ? w.year(n.tag) : w.venue(n.tag)) + TAG_GAP : 0
+  return { w: Math.ceil(Math.max(0, ...lines.map((l, i) => w.title(l) + (i ? 0 : tag)))) + 2, h: est.h }
+}
+/* A talk or poster beside its paper: year and venue, no title. */
+function measuredKicker(x) {
+  const est = labelSize({ kicker: x.kicker }, [])
+  const w = pen()
+  return w ? { w: Math.ceil(w.year(String(x.year || '')) + w.venue(`${x.year ? ' · ' : ''}${x.venue || ''}`)) + 2, h: est.h } : est
 }
 const sizes = computed(() => {
   void fontsReady.value
-  return new Map(layout.value.nodes.map(n => {
-    const full = measured(n, n.lines)
-    const same = n.short.join(' ') === n.lines.join(' ')
-    return [n.id, { full, short: same ? full : measured(n, n.short) }]
-  }))
+  return new Map(layout.value.nodes.map(n => [n.id, {
+    full: measured(n, n.lines), short: measured(n, n.short),
+  }]))
 })
 
 /* The pinned item's family: always fanned out and labelled. */
@@ -554,15 +559,14 @@ const pinFam = computed(() => {
   return f && layout.value.adjacency.has(f) ? f : null
 })
 
-/* Finished works (tier 1) may set their label further off rather than go unnamed. */
-const tierOne = computed(() => layout.value.nodes.filter(n => markFor(n).tier === 1).map(n => n.id))
-
 const controlsBox = ref(null)
 const satBox = x => ({ x0: x.x - x.r - 2, y0: x.y - x.r - 2, x1: x.x + x.r + 2, y1: x.y + x.r + 2 })
 const asPoint = x => {
-  const z = measured({ kicker: x.kicker, year: x.year, venue: x.venue }, [])
+  const z = measuredKicker(x)
   return { id: x.id, x: x.x, y: x.y, r: x.r, sizes: { full: z, short: z }, slot: 0 }
 }
+/* Zoomed in this far past the fit, titles are given whole where there's room. */
+const READ_ZOOM = 2
 const bounds = () => ({ x0: 6, y0: 6, x1: size.w - 6, y1: size.h - 6 })
 
 /* The arrangements last on screen: any, and with nothing pinned. */
@@ -597,7 +601,7 @@ const arranged = computed(previous => {
   const out = v.slots && !f ? v.slots : placeOnScreen(pts, order, bounds(), {
     hold: f && previous && !('slots' in v) ? new Set(rest) : null,
     avoid: [...others.map(satBox), ...(controlsBox.value ? [controlsBox.value] : [])],
-    always: f ? [f] : [], reach: tierOne.value, protect: family.map(x => x.id), prior,
+    always: f ? [f] : [], free: first, grow: v.k >= fitScale.value * READ_ZOOM, protect: family.map(x => x.id), prior,
   })
   lastSlots = out
   if (!props.selectedId) restSlots = out
@@ -644,26 +648,25 @@ const hoverSats = computed(() => {
   ]
   const full = hoverLabel.value
   if (full) avoid.push(full.box)
-  return placeOnScreen(sats.map(asPoint), sats.map(x => x.id), bounds(), { avoid })
+  return placeOnScreen(sats.map(asPoint), sats.map(x => x.id), bounds(), { avoid, free: sats.map(x => x.id) })
 })
 
-/* A hovered item whose label is left out or cut short shows it whole, on top. */
+/* A hovered item whose name is left out shows it, on top. */
 function forcedLabel(id, slot) {
   const p = points.value.get(id)
-  const size = sizes.value.get(id)?.full
-  if (!p || !size) return null
-  /* A label standing off on a leader line has no slot (-1); show the whole
-     title in the node's first slot instead. */
-  const options = slots({ ...p }, size, true)
-  const o = options.find(x => x.slot === slot) ?? options[0]
-  return { lx: o.lx, ly: o.ly, anchor: o.anchor, box: boxAt(o.lx, o.ly, o.anchor, size), full: true }
+  const s = sizes.value.get(id)?.short
+  if (!p || !s) return null
+  const options = slots({ ...p }, s).slice(0, 2)
+    .map(o => ({ lx: o.lx, ly: o.ly, anchor: o.anchor, slot: o.slot, box: boxAt(o.lx, o.ly, o.anchor, s) }))
+  const inside = options.filter(o => o.box.x0 >= 0 && o.box.x1 <= size.w)
+  return (inside.length ? inside : options).sort((a, b) => (b.slot === slot) - (a.slot === slot))[0]
 }
 
 const hoverLabel = computed(() => {
   const h = hoveredId.value || (peek.value && famId(peek.value))
-  if (!h || placed.value.get(h)?.full) return null
+  if (!h || placed.value.has(h)) return null
   const n = layout.value.nodes.find(x => x.id === h)
-  const at = n && forcedLabel(h, placed.value.get(h)?.slot ?? n.slot)
+  const at = n && forcedLabel(h, n.slot)
   return at ? { node: n, ...at, forced: true } : null
 })
 const labels = computed(() => {
@@ -677,7 +680,9 @@ const labels = computed(() => {
   if (hoverLabel.value) out.push(hoverLabel.value)
   return out
 })
-const labelFor = computed(() => new Map(labels.value.map(l => [l.node.id, l])))
+/* Names that answer the pointer: all but those a pin has faded away. */
+const labelFor = computed(() => new Map(labels.value
+  .filter(l => !pinFam.value || isNear(l.node.id)).map(l => [l.node.id, l])))
 /* The fanned families' satellites, each labelled with its kicker only: the
    title is already on the paper's label. */
 const satLabels = computed(() => [...satFamilies.value].flatMap(satsOf)
@@ -806,12 +811,6 @@ function checkFocus() {
 function onFocusIn(e) { focusedEl = e.target === stage.value ? null : e.target }
 function onFocusOut(e) { if (!stage.value?.contains(e.relatedTarget)) checkFocus() }
 onUpdated(() => { if (focusedEl) checkFocus() })
-
-/* The first title line drops below the kicker when there is one. */
-function lineDy(node, i) {
-  if (i > 0) return TITLE_LINE
-  return node.kicker ? YEAR_LINE : 0
-}
 
 /* A faint ruled ground that moves with the drawing. */
 const grid = computed(() => {
@@ -1011,15 +1010,14 @@ defineExpose({ fitView })
           :class="{ dim: !isNear(l.node.id), on: l.node.id === selectedId, forced: l.forced || l.crowded, hot: l.node.id === hoveredId }"
           :x="l.lx" :y="l.ly" :text-anchor="l.anchor"
         >
-          <tspan v-if="l.node.kicker" class="kicker" :x="l.lx"><tspan
-            v-if="l.node.year" class="year">{{ l.node.year }}</tspan><tspan
-            v-if="l.node.venue" class="venue">{{ l.node.year ? ' · ' : '' }}{{ l.node.venue }}</tspan></tspan>
-          <tspan
+          <!-- The year leads the first line, so that line has one x between them. -->
+          <tspan v-if="l.node.tag" class="kicker" :x="l.lx"><tspan :class="l.node.year ? 'year' : 'venue'">{{ l.node.tag }}</tspan></tspan><tspan
             v-for="(line, i) in (l.full ? l.node.lines : l.node.short)"
             :key="i"
             class="title"
-            :x="l.lx"
-            :dy="lineDy(l.node, i)"
+            :x="i || !l.node.tag ? l.lx : null"
+            :dx="i || !l.node.tag ? null : TAG_GAP"
+            :dy="i ? TITLE_LINE : null"
           >{{ line }}</tspan>
         </text>
         <text
@@ -1167,10 +1165,11 @@ defineExpose({ fitView })
   transition: opacity 0.25s;
 }
 .label.dim { opacity: 0.6; transition-delay: 0.08s; }
-.pinned .label.dim { opacity: 0.36; transition-delay: 0s; }
+/* A pin names itself and what it links to, and nothing else. */
+.pinned .label.dim { opacity: 0; transition-delay: 0s; }
 /* The hairline from a dot to a label set a little way off. */
 .leader { stroke: var(--page-ink); stroke-width: 0.75; opacity: 0.4; transition: opacity 0.18s; }
-.leader.dim { opacity: 0.14; }
+.leader.dim { opacity: 0; }
 .leader.on { stroke: var(--accent-blue); opacity: 0.8; }
 /* A label shown only because it is hovered gets a wider halo: it may sit over others. */
 .label.forced { stroke-width: 9px; }

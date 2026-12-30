@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve } from 'node:path'
 import {
-  layoutGraph, buildEdges, wrapTitle, labelSize, labelBox, TITLE_LINE, YEAR_LINE, kicker,
+  layoutGraph, buildEdges, wrapTitle, labelSize, restSize, labelBox, TITLE_LINE, YEAR_LINE, kicker,
   shortTitle, shortVenue, rankItems, levelCounts, placeOnScreen, similarityEdges,
 } from '../src/components/threads/graph.mjs'
 import { findOrbits, splitWorks, fanPoints, restPoints } from '../src/components/threads/orbits.mjs'
@@ -106,16 +106,22 @@ function boxesCross(a, b) {
   return a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1
 }
 function nodeBox(n) { return { x0: n.x - n.r, y0: n.y - n.r, x1: n.x + n.r, y1: n.y + n.r } }
-const labelClashes = []
-for (let i = 0; i < nodes.length; i++) {
-  const a = labelBox(nodes[i])
-  for (let j = 0; j < nodes.length; j++) {
-    if (i === j) continue
-    if (boxesCross(a, nodeBox(nodes[j]))) labelClashes.push(`${nodes[i].id} label / ${nodes[j].id} node`)
-    if (j > i && boxesCross(a, labelBox(nodes[j]))) labelClashes.push(`${nodes[i].id} / ${nodes[j].id} labels`)
+/* Names at some zoom: dots spread, type doesn't. */
+const rankNow = rankItems(items, pairs)
+const front = new Set(rankNow.slice(0, levelCounts(items.length)[1] ?? items.length))
+function clashesAt(k, on) {
+  const at = nodes.filter(n => on(n.id)).map(n => ({ ...n, x: n.x * k, y: n.y * k, lx: n.lx + n.x * (k - 1), ly: n.ly + n.y * (k - 1) }))
+  const out = []
+  for (const a of at) for (const b of at) {
+    if (a === b) continue
+    if (boxesCross(labelBox(a), nodeBox(b))) out.push(`${a.id} label / ${b.id} node`)
+    if (a.id < b.id && boxesCross(labelBox(a), labelBox(b))) out.push(`${a.id} / ${b.id} labels`)
   }
+  return out
 }
-check('no label crosses another node or label', labelClashes.length === 0, labelClashes.join(', '))
+const opening = clashesAt(1, id => front.has(id)), whole13 = clashesAt(1.3, () => true)
+check('in the opening view, no name crosses another name or dot', opening.length === 0, opening.join(', '))
+check('one step in, with everything on show, still none do', whole13.length === 0, whole13.join(', '))
 
 const labelOut = nodes.map(labelBox).filter(b => b.x0 < 0 || b.x1 > W || b.y0 < 0 || b.y1 > H)
 check('every label inside the viewBox', labelOut.length === 0, `${labelOut.length} outside`)
@@ -213,9 +219,7 @@ if (items.length > 6) check('a wider window gets a wider layout', wideLayout.wid
 
 /* On screen: at every zoom, no label crosses another label or another dot. */
 const sized = nodes.map(n => {
-  const full = labelSize(n)
-  const short = n.short.join(' ') === n.lines.join(' ') ? full : labelSize(n, n.short)
-  return { n, sizes: { full, short } }
+  return { n, sizes: { full: restSize(n, n.lines), short: restSize(n) } }
 })
 let screenClashes = 0
 let shownAtZoom = []
@@ -250,12 +254,12 @@ for (const k of [0.3, 0.5, 0.8, 1, 1.5, 2.5]) {
   const fannings = [...parents.map(p => [p]), ...parents.flatMap(p => parents.filter(q => q !== p).map(q => [p, q]))]
   for (const fanned of fannings) {
     const [parent] = fanned
-    const family = fanned.flatMap(f => copies(f, satellites.get(f), (p, l) => fanPoints(p, l.length)))
+    const family = fanned.flatMap(f => copies(f, satellites.get(f), (p, l) => fanPoints(p, l.length, p.slot === 1)))
     const famPts = family.map(s => ({ ...s, sizes: (() => { const z = labelSize({ kicker: s.kicker }, []); return { full: z, short: z } })() }))
     /* As on the page: the pinned family is labelled first, then the hovered one. */
     const order = [...fanned.flatMap(f => [f, ...satellites.get(f).map(i => i.id)]), ...rank.filter(id => !fanned.includes(id))]
     const famShown = placeOnScreen([...pts, ...famPts], order, EVERYWHERE,
-      { avoid: sats.filter(s => !fanned.includes(s.parent)).map(satBox), always: [parent], protect: family.map(s => s.id) })
+      { free: fanned.flatMap(f => [f, ...satellites.get(f).map(i => i.id)]), avoid: sats.filter(s => !fanned.includes(s.parent)).map(satBox), always: [parent], protect: family.map(s => s.id) })
     /* Only clashes a satellite takes part in: a pinned parent that is
        crowded at a far zoom is the existing "labelled however crowded" rule. */
     const satIds = new Set(sats.map(x => x.id))
@@ -276,25 +280,41 @@ for (const k of [0.3, 0.5, 0.8, 1, 1.5, 2.5]) {
     /* Like any label, one with no room is left out — but from about the
        whole-drawing fit inwards, every one of a family focused alone finds
        room. */
-    if (k >= 0.5 && fanned.length === 1) satUnplaced += satellites.get(parent).filter(i => !famShown.has(i.id)).length
+    if (k >= 1 && fanned.length === 1) satUnplaced += satellites.get(parent).filter(i => !famShown.has(i.id)).length
   }
 }
 check('labels on screen never cross at any zoom', screenClashes === 0, `${screenClashes} clashes`)
 if (satellites.size) {
   check('satellite labels never cross at any zoom', satClashes === 0, `${satClashes} clashes`)
-  check('every satellite label finds room from 0.5× in', satUnplaced === 0, `${satUnplaced} missing`)
+  check('every satellite label finds room from about the fit in', satUnplaced === 0, `${satUnplaced} missing`)
 }
 const roomy = (() => {
-  const pts = sized.map(({ n, sizes }) => ({ id: n.id, x: n.x * 2.5, y: n.y * 2.5, r: n.r, slot: n.slot, sizes }))
+  const pts = sized.map(({ n, sizes }) => ({ id: n.id, x: n.x * 3, y: n.y * 3, r: n.r, slot: n.slot, sizes }))
   return placeOnScreen(pts, rank, { x0: -1e6, y0: -1e6, x1: 1e6, y1: 1e6 })
 })()
-check('zoomed in, every item is labelled in full', roomy.size === nodes.length && [...roomy.values()].every(s => s.full),
+check('zoomed right in, every item is labelled in full', roomy.size === nodes.length && [...roomy.values()].every(s => s.full),
   `${roomy.size}/${nodes.length}`)
 notes.push(`labels shown by zoom — ${shownAtZoom.join(', ')}`)
 const pinned = placeOnScreen(
   sized.map(({ n, sizes }) => ({ id: n.id, x: n.x * 0.2, y: n.y * 0.2, r: n.r, slot: n.slot, sizes })),
   rank, { x0: -1e6, y0: -1e6, x1: 1e6, y1: 1e6 }, { always: [rank.at(-1)] })
 check('a pinned item is labelled however crowded', pinned.has(rank.at(-1)))
+
+/* Names stand right or left of their dot and nowhere else. */
+const resting = placeOnScreen(sized.map(({ n, sizes }) => ({ id: n.id, x: n.x * 1.5, y: n.y * 1.5, r: n.r, slot: n.slot, sizes })), rank, EVERYWHERE, { grow: false })
+check('zoomed in half as far again, every name fits beside its dot', resting.size === nodes.length, `${resting.size}/${nodes.length}`)
+check('and only right or left of it', [...resting.values()].every(l => l.slot === 0 || l.slot === 1))
+/* The names on show in the opening view, in the window shapes it is seen in. */
+for (const [w, h] of [[1325, 636], [1325, 526], [1085, 480], [1700, 900]]) {
+  const a = Math.min(2.5, Math.max(1, Math.round((w / h) * 4) / 4))
+  const L = layoutGraph(items, pairs, { aspect: a })
+  const k = Math.min((w - 56) / L.width, (h - 76) / L.height, 1.25)
+  const on = new Set(rank.slice(0, levelCounts(items.length)[1] ?? items.length))
+  const pts = L.nodes.filter(n => on.has(n.id)).map(n => ({ id: n.id, x: n.x * k, y: n.y * k, r: n.r, slot: n.slot, sizes: { full: restSize(n, n.lines), short: restSize(n) } }))
+  const got = placeOnScreen(pts, rank, EVERYWHERE, { grow: false })
+  if (w >= 1300) check(`opening view ${w}×${h}: every work is named`, got.size === pts.length, `${got.size} of ${pts.length}`)
+  notes.push(`opening view ${w}×${h}: ${got.size} of ${pts.length} named, fit ${k.toFixed(2)}×${got.size < pts.length ? `, unnamed: ${pts.filter(p => !got.has(p.id)).map(p => p.id).join(', ')}` : ''}`)
+}
 
 /* Zooming in small steps, each arrangement made from the last: a label may
    come, go or show more of its title, but one that stays keeps its side. */

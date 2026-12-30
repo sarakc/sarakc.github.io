@@ -10,7 +10,7 @@ import { splitWorks } from './orbits.mjs'
    are only the shape assumed when no window has been measured. */
 export const W = 1200
 export const H = 700
-export const PAD = 48
+export const PAD = 20
 const TICKS = 340
 
 /* Label metrics, in viewBox units. A label is a block: a kicker line in the
@@ -243,15 +243,16 @@ export function ghostPath(edge, centre) {
 }
 
 /* Break a title into lines of at most `width` characters, on spaces. The
-   whole title is shown; only a pathological one is cut, and the cut is marked. */
-export function wrapTitle(title, width = WRAP, maxLines = MAX_LINES) {
+   whole title is shown; only a pathological one is cut, and the cut is marked.
+   `indent` characters of the first line are taken (by the year). */
+export function wrapTitle(title, width = WRAP, maxLines = MAX_LINES, indent = 0) {
   const lines = []
   let line = ''
   for (const word of String(title).split(/\s+/).filter(Boolean)) {
     if (!line) line = word
     /* A subtitle starts its own line: "Analogy in Contact:" / "Modeling…" */
     else if (/[:—]$/.test(line) && line.length >= 12) { lines.push(line); line = word }
-    else if ((line + ' ' + word).length <= width) line += ' ' + word
+    else if ((line + ' ' + word).length <= width - (lines.length ? 0 : indent)) line += ' ' + word
     else { lines.push(line); line = word }
   }
   if (line) lines.push(line)
@@ -265,13 +266,13 @@ export function wrapTitle(title, width = WRAP, maxLines = MAX_LINES) {
 
 /* The short form of a title, for labels seen from a distance: the part
    before the colon when that names the work on its own ("Analogy in
-   Contact"), and at most two lines either way. */
-export function shortTitle(title) {
+   Contact"; "LING 3803" doesn't), and at most two lines either way. */
+export function shortTitle(title, indent = 0) {
   const t = String(title || '').trim()
   const colon = t.indexOf(': ')
   const head = colon > 0 ? t.slice(0, colon) : ''
-  if (head && head.split(/\s+/).length >= 2) return wrapTitle(head, WRAP, 2)
-  return wrapTitle(t, WRAP, 2)
+  if (head && head.split(/\s+/).length >= 3) return wrapTitle(head, WRAP, 2, indent)
+  return wrapTitle(t, WRAP, 2, indent)
 }
 
 /* Width and height of a node's label block — of `lines` if given, else of
@@ -292,9 +293,26 @@ export function boxAt(lx, ly, anchor, { w, h }) {
   return { x0, y0, x1: x0 + w, y1: y0 + h }
 }
 
+/* A label as it stands in the drawing: the year (with none, the venue: "in
+   progress"), then the short title on the same line. One form for every item,
+   so names read as one quiet layer; the detail line has the venue and the
+   rest. */
+export function restKicker(item) {
+  return String(item.year || labelVenue(item) || '')
+}
+export const TAG_GAP = 6   // px between the year and the title
+const indentOf = tag => (tag ? tag.length + 1 : 0)
+export function restSize(n, lines = n.short) {
+  const tagW = n.tag ? n.tag.length * YEAR_CHAR_W + TAG_GAP : 0
+  return {
+    w: Math.max(...lines.map((l, i) => l.length * TITLE_CHAR_W + (i ? 0 : tagW)), 0),
+    h: lines.length * TITLE_LINE,
+  }
+}
+
 /* The box a placed label occupies. */
 export function labelBox(n) {
-  return boxAt(n.lx, n.ly, n.anchor, labelSize(n))
+  return boxAt(n.lx, n.ly, n.anchor, restSize(n))
 }
 
 function boxesCross(a, b) {
@@ -333,7 +351,8 @@ export function slots(n, size = labelSize(n), corners = false) {
   return out
 }
 
-/* Place labels one node at a time, most connected first, choosing the slot
+/* Place labels one node at a time, most connected first, right or left of
+   the dot and nowhere else, choosing the side
    that overlaps least with every node and every label already placed, and
    that the fewest edges run through. Ties fall to the earlier slot, so a
    label only moves when it has to. */
@@ -345,7 +364,7 @@ export function placeLabels(nodes, edgePoints = [], w = Infinity, h = Infinity) 
   for (const n of order) {
     let best = null
     let bestCost = Infinity
-    for (const slot of slots(n)) {
+    for (const slot of slots(n, restSize(n)).slice(0, 2)) {
       const box = labelBox({ ...n, ...slot })
       let cost = 0
       for (let i = 0; i < nodes.length; i++) {
@@ -375,42 +394,137 @@ const centroid = nodes => ({
 const nodeBox = n => ({ x0: n.x - n.r, y0: n.y - n.r, x1: n.x + n.r, y1: n.y + n.r })
 const union = (a, b) => ({ x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1) })
 
-/* The simulation spaces nodes as circles, but a label is a wide block off to
-   one side, so a crowded collection still collides. This pass treats each
-   node and its placed label as one box, pushes apart any two boxes that
-   overlap — along whichever axis keeps the drawing nearest the window's
-   shape — re-places the labels, and repeats until nothing touches. */
-const RELAX_PASSES = 400
-const BREATHE = 10
-function relax(nodes, edges, aspect) {  // → true once nothing overlaps
-  for (let pass = 0; pass < RELAX_PASSES; pass++) {
-    const centre = centroid(nodes)
-    placeLabels(nodes, edges.flatMap((e, i) => edgeSamples(e, i, centre)))
-    const boxes = nodes.map(n => union(labelBox(n), nodeBox(n)))
-    const all = boxes.reduce(union)
-    /* Too wide for the window: part overlaps up and down. Too tall: sideways. */
-    const bias = (all.x1 - all.x0) / Math.max(all.y1 - all.y0, 1) > aspect ? 1.6 : 0.6
-    let moved = false
-    for (let i = 0; i < nodes.length; i++) {
-      for (let j = i + 1; j < nodes.length; j++) {
-        const a = boxes[i], b = boxes[j]
-        if (!boxesCross(a, b)) continue
-        moved = true
-        const ox = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0)
-        const oy = Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0)
-        const [p, q] = [nodes[i], nodes[j]]
-        if (oy <= ox * bias) {
-          const dir = (a.y0 + a.y1) <= (b.y0 + b.y1) ? -1 : 1
-          const step = oy / 2 + BREATHE
-          p.y += dir * step; q.y -= dir * step
-        } else {
-          const dir = (a.x0 + a.x1) <= (b.x0 + b.x1) ? -1 : 1
-          const step = ox / 2 + BREATHE
-          p.x += dir * step; q.x -= dir * step
-        }
+/* Labels keep one size on screen, so names only fit if the drawing is made at
+   the size it will be seen at. The simulation says where things belong; this
+   then works in the pixels of a laptop's window (`STAGE_W` wide, shaped by
+   `aspect`), bringing the drawing to that size and making room for names:
+
+   - the items in the opening view (`lead`) must all have their names there;
+   - every item must have its name one step in, where all are on show.
+
+   Any two that touch are pushed apart by the shorter way, inside the window's
+   edges. If they can't all fit, the frame grows a little and it goes on, and
+   the page fits the larger drawing to the window. */
+const STAGE_W = 1180
+const STRETCH = 1.35     // at most this much wider than tall, or the reverse, than it settled
+const ALL_AT = 1.3       // the zoom, as a share of the fit, from which everything shows
+const AIR = { x: 12, y: 8 }
+const PASSES = 160
+const PULL = 0.02, PULL_FOR = 40
+const SIDES_FOR = 40        // passes in which a name may still change side
+
+/* The room a node takes with its name on a side, seen from a zoom: dot,
+   name and some air. Sizes are worked out once, as this runs very often. */
+function roomAt(n, slot, at, size) {
+  const x = n.x * at, y = n.y * at, reach = n.r + GAP + size.w
+  return {
+    x0: x - (slot ? reach : n.r) - AIR.x / 2, x1: x + (slot ? n.r : reach) + AIR.x / 2,
+    y0: Math.min(y - n.r, y + 4 - ASCENT) - AIR.y / 2, y1: Math.max(y + n.r, y + 4 - ASCENT + size.h) + AIR.y / 2,
+  }
+}
+/* Names go right or left, whichever is clearer in both views; a name changes
+   side only for a real gain, or two neighbours would swap for ever. */
+function pickSides(nodes, front, frame, sizes) {
+  const views = [ALL_AT, 1].map(at => {
+    const on = at === 1 ? front : nodes
+    return { at, on: new Set(on), rooms: new Map(on.map(n => [n, roomAt(n, n.slot, at, sizes.get(n))])) }
+  })
+  for (const n of nodes) {
+    let best = n.slot, bestCost = Infinity
+    for (const slot of [0, 1]) {
+      let cost = slot === n.slot ? -120 : 0
+      for (const { at, on, rooms } of views) {
+        if (!on.has(n)) continue
+        const mine = roomAt(n, slot, at, sizes.get(n))
+        for (const [m, room] of rooms) if (m !== n) cost += crossArea(mine, room)
+        if (at === 1) cost += (Math.max(0, frame.x0 - mine.x0) + Math.max(0, mine.x1 - frame.x1)) * 200
+      }
+      if (cost < bestCost) { bestCost = cost; best = slot }
+    }
+    if (best === n.slot) continue
+    n.slot = best
+    for (const { at, on, rooms } of views) if (on.has(n)) rooms.set(n, roomAt(n, best, at, sizes.get(n)))
+  }
+}
+
+/* Any two that touch, seen from a zoom, move apart by the shorter way. */
+function pushApart(nodes, at, sizes) {
+  let moved = false
+  const rooms = nodes.map(n => roomAt(n, n.slot, at, sizes.get(n)))
+  const shift = (i, dx, dy) => {
+    nodes[i].x += dx / at; nodes[i].y += dy / at
+    const b = rooms[i]
+    b.x0 += dx; b.x1 += dx; b.y0 += dy; b.y1 += dy
+  }
+  for (let i = 0; i < nodes.length; i++) {
+    for (let j = i + 1; j < nodes.length; j++) {
+      const a = rooms[i], b = rooms[j]
+      if (!boxesCross(a, b)) continue
+      moved = true
+      const ox = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0)
+      const oy = Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0)
+      if (oy <= ox) {
+        const step = ((nodes[i].y <= nodes[j].y ? -1 : 1) * (oy + 1)) / 2
+        shift(i, 0, step); shift(j, 0, -step)
+      } else {
+        const step = ((a.x0 + a.x1 <= b.x0 + b.x1 ? -1 : 1) * (ox + 1)) / 2
+        shift(i, step, 0); shift(j, -step, 0)
       }
     }
-    if (!moved) return true
+  }
+  return moved
+}
+
+/* Each label back beside its dot, on the side it has. */
+const stand = nodes => { for (const n of nodes) Object.assign(n, slots(n, restSize(n))[n.slot]) }
+
+function relax(nodes, edges, lead, aspect) {  // → true once every name has its room
+  const inner = { w: STAGE_W - 56 - PAD * 2, h: STAGE_W / aspect - 76 - PAD * 2 }
+  const xs = nodes.map(n => n.x), ys = nodes.map(n => n.y)
+  const mx = (Math.min(...xs) + Math.max(...xs)) / 2, my = (Math.min(...ys) + Math.max(...ys)) / 2
+  const w = Math.max(...xs) - Math.min(...xs) || 1, h = Math.max(...ys) - Math.min(...ys) || 1
+  /* About a name's width and height are kept free at the edges. */
+  const kx = (inner.w - 180) / w, ky = (inner.h - 50) / h
+  const k = Math.min(1, Math.sqrt(kx * ky))
+  const pull = Math.min(STRETCH, Math.max(1 / STRETCH, Math.sqrt(kx / ky)))
+  const start = nodes.map(n => ({ x: (n.x - mx) * k * pull, y: (n.y - my) * k / pull }))
+  /* Something linked to nothing starts at the edge, not in a group it isn't
+     part of. */
+  const tied = new Set(edges.flatMap(e => [e.source, e.target]))
+  nodes.forEach((n, i) => {
+    if (tied.has(n)) return
+    const p = start[i]
+    const out = Math.min(inner.w / 2 / Math.max(1, Math.abs(p.x)), inner.h / 2 / Math.max(1, Math.abs(p.y)))
+    p.x *= out; p.y *= out
+  })
+
+  const front = nodes.filter(n => lead.has(n.id))
+  const sizes = new Map(nodes.map(n => [n, restSize(n)]))
+  /* Each size starts afresh from where similarity put things, so nothing
+     drifts further than it must. */
+  for (let grow = 1; grow < 4; grow *= 1.05) {
+    const frame = { x0: -inner.w * grow / 2, x1: inner.w * grow / 2, y0: -inner.h * grow / 2, y1: inner.h * grow / 2 }
+    nodes.forEach((n, i) => { n.x = start[i].x * grow; n.y = start[i].y * grow; n.slot = 0 })
+    for (let pass = 0; pass < PASSES; pass++) {
+      if (pass < SIDES_FOR) pickSides(nodes, front, frame, sizes)
+      /* Making room pushes like things apart; their links draw them back in
+         while there is still slack, the stronger the closer. */
+      if (pass < PULL_FOR) for (const e of edges) {
+        const s = e.source, t = e.target
+        const f = PULL * (e.score ?? Math.min(e.weight, 5) / 5) * (1 - pass / PULL_FOR)
+        const dx = (t.x - s.x) * f, dy = (t.y - s.y) * f
+        s.x += dx; s.y += dy; t.x -= dx; t.y -= dy
+      }
+      const all = pushApart(nodes, ALL_AT, sizes)
+      const some = pushApart(front, 1, sizes)
+      if (!all && !some) return true
+      /* Then everything comes back inside. */
+      for (const n of nodes) {
+        const b = roomAt(n, n.slot, 1, sizes.get(n))
+        n.x += b.x0 < frame.x0 ? frame.x0 - b.x0 : b.x1 > frame.x1 ? frame.x1 - b.x1 : 0
+        n.y += b.y0 < frame.y0 ? frame.y0 - b.y0 : b.y1 > frame.y1 ? frame.y1 - b.y1 : 0
+      }
+    }
   }
   return false
 }
@@ -433,7 +547,8 @@ export function layoutGraph(items, pairs = null, { aspect = W / H, seed = null }
   const nodes = items.map(i => {
     const n = {
       id: i.id, type: i.type, title: i.title, year: i.year, venue: labelVenue(i),
-      kicker: kicker(i), lines: wrapTitle(i.title), short: shortTitle(i.title),
+      kicker: kicker(i), tag: restKicker(i), 
+      lines: wrapTitle(i.title, WRAP, MAX_LINES, indentOf(restKicker(i))), short: shortTitle(i.title, indentOf(restKicker(i))),
     }
     /* Size and colour say what kind of thing it is (types.mjs). */
     const { r, ring, realm, colour } = markFor(i)
@@ -455,7 +570,7 @@ export function layoutGraph(items, pairs = null, { aspect = W / H, seed = null }
       .force('charge', forceManyBody().strength(-420))
       /* Room for the label block, so two nodes never settle a label apart. */
       .force('collide', forceCollide(n => {
-        const { w, h } = labelSize(n)
+        const { w, h } = restSize(n)
         return 22 + Math.max(w * 0.42, h * 0.55)
       }))
       /* A softer pull sideways than up and down spreads it to the window's shape. */
@@ -486,7 +601,11 @@ export function layoutGraph(items, pairs = null, { aspect = W / H, seed = null }
 
   for (const n of nodes) n.degree = degree.get(n.id) || 0
   let settled = true
-  if (nodes.length > 1) settled = relax(nodes, edges, aspect)
+  if (nodes.length > 1) {
+    const counts = levelCounts(items.length)
+    settled = relax(nodes, edges, new Set(rankItems(items, pairs).slice(0, counts[1] ?? counts[0])), aspect)
+    stand(nodes)
+  }
   else placeLabels(nodes)
 
   /* The world is the settled drawing plus a margin, moved to start at 0,0.
@@ -565,31 +684,31 @@ export function zoomForLevel(lv, steps) {
 }
 
 /* Labels on screen, at whatever zoom the drawing is shown. Type stays one
-   size however far you zoom, so from a distance not everything fits, and
-   detail goes in two steps:
+   size however far you zoom, so from a distance not everything fits.
 
-   1. Every node, most important first, gets its short label (kicker and
-      short title) in the first slot where it touches no dot and no label
-      already placed, keeping clear by `margin`. One that fits nowhere is left
-      out; its dot remains, and hovering it brings the label back.
-   2. Then, in the same order, each short label grows to the full title
-      wherever that still touches nothing.
+   1. Every node, most important first, gets its short label right or left of
+      its dot, on the first side where it touches no dot and no label already
+      placed, keeping clear by `margin`. One that fits on neither is left out;
+      its dot remains, and hovering it brings the label back.
+   2. With `grow`, and in the same order, each label then grows to the full
+      title wherever that still touches nothing.
 
-   Zooming in spreads the dots, so more labels come in and more grow full.
+   Two sides and no others, so names line up beside their dots instead of
+   scattering round them.
 
    `points` are nodes in screen pixels, each with `sizes` {full, short} of
    its label and the `slot` it held in the layout, which is tried first so
    labels don't hop about. `avoid` lists boxes no label may cross; `always`
-   ids are labelled even where nothing fits (marked `crowded`). `reach` ids —
-   the finished works — may stand their label further off on a leader before
-   giving up, so a dense cluster never leaves its main works unnamed.
+   ids are labelled even where nothing fits (marked `crowded`). `free` ids —
+   what a pin links to, and its talks and posters — must be named, so they may
+   also sit above, below or a little way off on a leader.
    `prior` is the arrangement now on screen (this function's last answer):
    a label it holds keeps its side while it fits there, and never changes
    side just to show more of its title. `hold` ids go further: they stay
    exactly where they were or are left out.
    Returns id → { lx, ly, anchor, slot, box, full, leader, crowded }, where
    `leader` is the hairline {x1, y1, x2, y2} of a label set off from its dot. */
-export function placeOnScreen(points, order, bounds, { margin = { x: 10, y: 6 }, avoid = [], always = [], reach = [], protect = [], prior = null, hold = null } = {}) {
+export function placeOnScreen(points, order, bounds, { margin = { x: 10, y: 6 }, avoid = [], always = [], free = [], grow = true, protect = [], prior = null, hold = null } = {}) {
   const byId = new Map(points.map(p => [p.id, p]))
   const dots = points.map(p => ({ id: p.id, x0: p.x - p.r - 3, y0: p.y - p.r - 3, x1: p.x + p.r + 3, y1: p.y + p.r + 3 }))
   /* Anything else labels must keep off — the control strip. */
@@ -604,8 +723,10 @@ export function placeOnScreen(points, order, bounds, { margin = { x: 10, y: 6 },
     return !dots.some(d => d.id !== id && boxesCross(box, d))
   }
   const heldSlot = id => { const s = prior?.get(id)?.slot; return s >= 0 ? s : undefined }
+  const loose = new Set(free)
+  const sides = (p, size) => slots(p, size, true).slice(0, loose.has(p.id) ? undefined : 2)
   const tryPlace = (p, size, full) => {
-    const options = slots(p, size, true)
+    const options = sides(p, size)
     const held = heldSlot(p.id)
     const first = shown.get(p.id)?.slot ?? held ?? p.slot ?? 0
     const own = options.find(o => o.slot === first) ?? options[0]
@@ -633,12 +754,10 @@ export function placeOnScreen(points, order, bounds, { margin = { x: 10, y: 6 },
     }
     return true
   }
-  const NEAR = [34, 60, 90], FAR = [34, 60, 90, 125, 165, 210]
-  const far = new Set(reach)
+  const NEAR = [34, 60, 90]
   const tryStandOff = (p, size) => {
-    const kept = hold?.has(p.id) ? prior?.get(p.id)?.lead : null
-    for (const dist of kept ? [kept.dist] : far.has(p.id) ? FAR : NEAR) {
-      for (const [dx, dy] of kept ? [kept.way] : LEADS) {
+    for (const dist of NEAR) {
+      for (const [dx, dy] of LEADS) {
         const len = Math.hypot(dx, dy)
         const ax = p.x + (dx / len) * (p.r + dist), ay = p.y + (dy / len) * (p.r + dist)
         const anchor = dx > 0 ? 'start' : dx < 0 ? 'end' : 'middle'
@@ -653,7 +772,7 @@ export function placeOnScreen(points, order, bounds, { margin = { x: 10, y: 6 },
           const x = sx + (ax - sx) * u, y = sy + (ay - sy) * u
           taken.set(`${p.id}#${u}`, { x0: x - 1, y0: y - 1, x1: x + 1, y1: y + 1 })
         }
-        shown.set(p.id, { lx, ly, anchor, slot: -1, box, full: false, lead: { dist, way: [dx, dy] }, leader: { x1: sx, y1: sy, x2: ax, y2: ay } })
+        shown.set(p.id, { lx, ly, anchor, slot: -1, box, full: false, leader: { x1: sx, y1: sy, x2: ax, y2: ay } })
         return true
       }
     }
@@ -665,12 +784,11 @@ export function placeOnScreen(points, order, bounds, { margin = { x: 10, y: 6 },
     if (!p) continue
     const plain = p.sizes.full === p.sizes.short
     if (hold?.has(id) && prior?.has(id)) {
-      if (prior.get(id).lead) { if (tryStandOff(p, p.sizes.short) && plain) shown.get(id).full = true }
-      else tryPlace(p, p.sizes.short, plain)
+      if (prior.get(id).slot >= 0) tryPlace(p, p.sizes.short, plain)
       continue
     }
     if (tryPlace(p, p.sizes.short, plain)) continue
-    if (tryStandOff(p, p.sizes.short)) { if (plain) shown.get(id).full = true; continue }
+    if (loose.has(id) && tryStandOff(p, p.sizes.short)) { if (plain) shown.get(id).full = true; continue }
     if (!always.includes(id)) continue
     /* The pinned item is labelled whatever the crowding: in the slot that
        covers the fewest dots, its own slot on a tie; everything placed after
@@ -682,14 +800,14 @@ export function placeOnScreen(points, order, bounds, { margin = { x: 10, y: 6 },
       const b = boxAt(o.lx, o.ly, o.anchor, p.sizes.short)
       return dots.reduce((n, d) => n + (d.id !== id && boxesCross(b, d) ? (guarded.has(d.id) ? 10 : 1) : 0), 0)
     }
-    const options = slots(p, p.sizes.short, true)
+    const options = sides(p, p.sizes.short)
     const own = options.find(x => x.slot === p.slot) ?? options[0]
     const o = [own, ...options.filter(x => x !== own)].reduce((best, x) => (covered(x) < covered(best) ? x : best))
     const box = boxAt(o.lx, o.ly, o.anchor, p.sizes.short)
     taken.set(id, box)
     shown.set(id, { lx: o.lx, ly: o.ly, anchor: o.anchor, slot: o.slot, box, full: p.sizes.full === p.sizes.short, crowded: true })
   }
-  for (const id of order) {
+  if (grow) for (const id of order) {
     const p = byId.get(id)
     if (p && shown.has(id) && !shown.get(id).full && !shown.get(id).leader) tryPlace(p, p.sizes.full, true)
   }
