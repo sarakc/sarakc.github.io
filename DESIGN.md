@@ -418,7 +418,8 @@ a white ground without dissolving.
 | body / UI | `--page-sans` — the system stack, as on the home page | everything: running text, labels, dates, tags, counts, legend |
 | item titles | `--page-serif` — Newsreader 400 | the title of each item, in the list and the rail |
 
-Newsreader is the only web font the site loads (`public/index.html`).
+Newsreader is the only web font the site loads, from its own files
+(`src/assets/fonts/`), so no page waits on another server.
 IBM Plex Sans and IBM Plex Mono were dropped when the mono register went —
 two fewer families on every page load.
 

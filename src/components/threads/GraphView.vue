@@ -850,7 +850,8 @@ onMounted(() => {
   ro.observe(stage.value)
   measureControls()
   stage.value.addEventListener('wheel', onWheel, { passive: false })
-  document.fonts?.ready.then(() => { fontsReady.value += 1 })
+  /* Asked for by name: `ready` can come before anything has used the serif. */
+  document.fonts?.load('13px Newsreader').then(() => { fontsReady.value += 1 }, () => {})
 })
 onBeforeUnmount(() => {
   ro?.disconnect()
