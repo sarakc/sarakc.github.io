@@ -147,39 +147,54 @@ await section('list groups', async () => {
 })
 
 await section('camera', async () => {
-  const { frameCamera } = await import('../src/components/threads/camera.mjs')
+  const { frameCamera, onTheWay, wheelIntent, stepApart, PIN_ZOOM } = await import('../src/components/threads/camera.mjs')
+  const { ZOOM_STEPS } = await import('../src/components/threads/graph.mjs')
   const base = { size: { w: 1000, h: 600 }, fitK: 0.5, maxK: 1.6 }
-  const centreOf = (box, c) => ({ x: ((box.x0 + box.x1) / 2) * c.k + c.x, y: ((box.y0 + box.y1) / 2) * c.k + c.y })
   const near = (a, b) => Math.abs(a - b) < 1e-6
-  const finite = c => c === null || [c.k, c.x, c.y].every(Number.isFinite)
-  const results = []
+  const on = (p, c) => ({ x: p.x * c.k + c.x, y: p.y * c.k + c.y })
+  const around = (p, w = 0, h = 0) => ({ x0: p.x - w, y0: p.y - h, x1: p.x + w, y1: p.y + h })
 
-  const lone = { x0: 100, y0: 100, x1: 100, y1: 100 }
-  const a = frameCamera({ ...base, box: lone, cam: { k: 0.5, x: 0, y: 0 } }); results.push(a)
-  check('a lone item zooms to fitK·2.5 and no further', a && near(a.k, 1.25), JSON.stringify(a))
-  check('and is centred above the controls', a && near(centreOf(lone, a).x, 500) && near(centreOf(lone, a).y, 290))
+  check('a pin from the fit never crosses a detail step', PIN_ZOOM < ZOOM_STEPS[1])
+  const at = { x: 900, y: 500 }
+  const fit = { k: 0.5, x: 0, y: 0 }
+  const a = frameCamera({ ...base, at, box: around(at, 100, 60), cam: fit })
+  check('pinning zooms in a little', a && near(a.k, 0.5 * PIN_ZOOM), JSON.stringify(a))
+  check('and the item stays under the pointer', a && near(on(at, a).x, 450) && near(on(at, a).y, 250))
+  const mid = onTheWay(fit, a, 0.5)
+  check('the whole way there', near(on(at, mid).x, 450) && near(on(at, mid).y, 250) && mid.k > fit.k && mid.k < a.k)
+  const again = frameCamera({ ...base, at, box: around(at, 100, 60), cam: a })
+  check('pinning again does not zoom again', again === null, JSON.stringify(again))
 
-  const wide = { x0: 0, y0: 0, x1: 4000, y1: 100 }
-  const b = frameCamera({ ...base, box: wide, cam: { k: 0.3, x: 2000, y: 2000 } }); results.push(b)
-  check('pinning never zooms out past the whole-drawing fit', b && near(b.k, 0.5), JSON.stringify(b))
+  const wide = { x0: 100, y0: 100, x1: 1900, y1: 1000 }
+  const b = frameCamera({ ...base, at, box: wide, cam: fit })
+  check('links across the whole drawing: no zoom', b === null || near(b.k, 0.5), JSON.stringify(b))
 
-  const framed = { x0: 0, y0: 0, x1: 200, y1: 100 }
-  const c = frameCamera({ ...base, box: framed, cam: { k: 1.5, x: 100, y: 100 } }); results.push(c)
-  check('an already framed neighbourhood does not move', c === null, JSON.stringify(c))
+  const edge = { x: 1960, y: 500 }
+  const c = frameCamera({ ...base, at: edge, box: { x0: 1700, y0: 450, x1: 1990, y1: 520 }, cam: fit })
+  const right = c && on({ x: 1990, y: 520 }, c)
+  check('links off the edge slide just into view', c && near(right.x, 1000 - 130), JSON.stringify(right))
 
-  const part = { x0: 0, y0: 0, x1: 200, y1: 100 }
-  const d = frameCamera({ ...base, box: part, cam: { k: 1.6, x: -250, y: 100 } }); results.push(d)
-  check('zoomed in past the target with the frame in view: pan only',
-    d && near(d.k, 1.6) && near(centreOf(part, d).x, 500) && near(centreOf(part, d).y, 290), JSON.stringify(d))
+  const deep = { k: 1.5, x: -900, y: -500 }
+  const d = frameCamera({ ...base, at, box: around(at, 700, 400), cam: deep })
+  check('zoomed in, it backs out by no more than it leans in', d && d.k >= 1.5 / PIN_ZOOM - 1e-9 && d.k <= 1.5, JSON.stringify(d))
+  const far = frameCamera({ ...base, at, box: around(at), cam: { k: 1, x: -5000, y: -5000 } })
+  const p = far && on(at, far)
+  check('an item off screen is brought on', p && p.x > 0 && p.x < 1000 && p.y > 0 && p.y < 580, JSON.stringify(p))
+  check('no NaN for a lone item', far && [far.k, far.x, far.y].every(Number.isFinite))
 
-  const far = { x0: 100, y0: 100, x1: 300, y1: 200 }
-  const e = frameCamera({ ...base, box: far, cam: { k: 1, x: -5000, y: -5000 } }); results.push(e)
-  check('a far frame is flown to and centred',
-    e && e.k >= 0.5 && e.k <= 1.25 && near(centreOf(far, e).x, 500) && near(centreOf(far, e).y, 290), JSON.stringify(e))
+  const wheel = o => ({ ctrlKey: false, deltaMode: 0, deltaX: 0, deltaY: 0, ...o })
+  check('two fingers move the graph', wheelIntent(wheel({ deltaY: 7, wheelDeltaY: -21 })) === 'pan')
+  check('sideways too', wheelIntent(wheel({ deltaX: 12 })) === 'pan')
+  check('a pinch zooms', wheelIntent(wheel({ ctrlKey: true, deltaY: 2 })) === 'zoom')
+  check('a mouse wheel zooms', wheelIntent(wheel({ deltaY: 100, wheelDeltaY: -120 })) === 'zoom' && wheelIntent(wheel({ deltaMode: 1, deltaY: 3 })) === 'zoom')
+  check('one gesture keeps its kind', wheelIntent(wheel({ deltaY: 100, wheelDeltaY: -120 }), { kind: 'pan', at: 0 }, 50) === 'pan')
 
-  const tight = { x0: 100, y0: 100, x1: 100.0001, y1: 100 }
-  results.push(frameCamera({ ...base, box: tight, cam: { k: 0.5, x: 0, y: 0 } }))
-  check('no NaN in any frame', results.every(finite))
+  const mark = (id, x, y, o = {}) => ({ id, box: { x0: x - 10, y0: y - 10, x1: x + 10, y1: y + 10 }, ...o })
+  const marks = [mark('pin', 0, 0, { lifted: true, fixed: true }), mark('link', 8, 2, { lifted: true }), mark('by', 14, -4), mark('off', 300, 300), mark('off2', 304, 300)]
+  const s = stepApart(marks)
+  check('the pinned item holds still', !s.has('pin'))
+  check('what crowds it steps aside, a little', s.has('link') && [...s.values()].every(o => Math.hypot(o.dx, o.dy) <= 22 + 1e-9), JSON.stringify([...s]))
+  check('dots elsewhere keep their places', !s.has('off') && !s.has('off2'))
 })
 
 await section('level reveal', async () => {

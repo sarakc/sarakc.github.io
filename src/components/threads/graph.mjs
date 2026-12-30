@@ -583,9 +583,13 @@ export function zoomForLevel(lv, steps) {
    ids are labelled even where nothing fits (marked `crowded`). `reach` ids —
    the finished works — may stand their label further off on a leader before
    giving up, so a dense cluster never leaves its main works unnamed.
+   `prior` is the arrangement now on screen (this function's last answer):
+   a label it holds keeps its side while it fits there, and never changes
+   side just to show more of its title. `hold` ids go further: they stay
+   exactly where they were or are left out.
    Returns id → { lx, ly, anchor, slot, box, full, leader, crowded }, where
    `leader` is the hairline {x1, y1, x2, y2} of a label set off from its dot. */
-export function placeOnScreen(points, order, bounds, { margin = { x: 10, y: 6 }, avoid = [], always = [], reach = [], protect = [] } = {}) {
+export function placeOnScreen(points, order, bounds, { margin = { x: 10, y: 6 }, avoid = [], always = [], reach = [], protect = [], prior = null, hold = null } = {}) {
   const byId = new Map(points.map(p => [p.id, p]))
   const dots = points.map(p => ({ id: p.id, x0: p.x - p.r - 3, y0: p.y - p.r - 3, x1: p.x + p.r + 3, y1: p.y + p.r + 3 }))
   /* Anything else labels must keep off — the control strip. */
@@ -599,11 +603,14 @@ export function placeOnScreen(points, order, bounds, { margin = { x: 10, y: 6 },
     for (const [other, b] of taken) if (other !== id && boxesCross(air, b)) return false
     return !dots.some(d => d.id !== id && boxesCross(box, d))
   }
+  const heldSlot = id => { const s = prior?.get(id)?.slot; return s >= 0 ? s : undefined }
   const tryPlace = (p, size, full) => {
     const options = slots(p, size, true)
-    const first = shown.get(p.id)?.slot ?? p.slot ?? 0
+    const held = heldSlot(p.id)
+    const first = shown.get(p.id)?.slot ?? held ?? p.slot ?? 0
     const own = options.find(o => o.slot === first) ?? options[0]
-    for (const o of [own, ...options.filter(o => o !== own)]) {
+    const fixed = held !== undefined && (shown.has(p.id) || hold?.has(p.id))
+    for (const o of fixed ? [own] : [own, ...options.filter(o => o !== own)]) {
       const box = boxAt(o.lx, o.ly, o.anchor, size)
       if (!fits(p.id, box)) continue
       taken.set(p.id, box)
@@ -629,8 +636,9 @@ export function placeOnScreen(points, order, bounds, { margin = { x: 10, y: 6 },
   const NEAR = [34, 60, 90], FAR = [34, 60, 90, 125, 165, 210]
   const far = new Set(reach)
   const tryStandOff = (p, size) => {
-    for (const dist of far.has(p.id) ? FAR : NEAR) {
-      for (const [dx, dy] of LEADS) {
+    const kept = hold?.has(p.id) ? prior?.get(p.id)?.lead : null
+    for (const dist of kept ? [kept.dist] : far.has(p.id) ? FAR : NEAR) {
+      for (const [dx, dy] of kept ? [kept.way] : LEADS) {
         const len = Math.hypot(dx, dy)
         const ax = p.x + (dx / len) * (p.r + dist), ay = p.y + (dy / len) * (p.r + dist)
         const anchor = dx > 0 ? 'start' : dx < 0 ? 'end' : 'middle'
@@ -645,7 +653,7 @@ export function placeOnScreen(points, order, bounds, { margin = { x: 10, y: 6 },
           const x = sx + (ax - sx) * u, y = sy + (ay - sy) * u
           taken.set(`${p.id}#${u}`, { x0: x - 1, y0: y - 1, x1: x + 1, y1: y + 1 })
         }
-        shown.set(p.id, { lx, ly, anchor, slot: -1, box, full: false, leader: { x1: sx, y1: sy, x2: ax, y2: ay } })
+        shown.set(p.id, { lx, ly, anchor, slot: -1, box, full: false, lead: { dist, way: [dx, dy] }, leader: { x1: sx, y1: sy, x2: ax, y2: ay } })
         return true
       }
     }
@@ -656,6 +664,11 @@ export function placeOnScreen(points, order, bounds, { margin = { x: 10, y: 6 },
     const p = byId.get(id)
     if (!p) continue
     const plain = p.sizes.full === p.sizes.short
+    if (hold?.has(id) && prior?.has(id)) {
+      if (prior.get(id).lead) { if (tryStandOff(p, p.sizes.short) && plain) shown.get(id).full = true }
+      else tryPlace(p, p.sizes.short, plain)
+      continue
+    }
     if (tryPlace(p, p.sizes.short, plain)) continue
     if (tryStandOff(p, p.sizes.short)) { if (plain) shown.get(id).full = true; continue }
     if (!always.includes(id)) continue

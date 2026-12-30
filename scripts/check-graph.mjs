@@ -296,6 +296,21 @@ const pinned = placeOnScreen(
   rank, { x0: -1e6, y0: -1e6, x1: 1e6, y1: 1e6 }, { always: [rank.at(-1)] })
 check('a pinned item is labelled however crowded', pinned.has(rank.at(-1)))
 
+/* Zooming in small steps, each arrangement made from the last: a label may
+   come, go or show more of its title, but one that stays keeps its side. */
+let hops = 0, steps = 0, heldClashes = 0
+let prior = null
+for (let k = 0.4; k <= 2.5; k *= 1.04) {
+  const pts = sized.map(({ n, sizes }) => ({ id: n.id, x: n.x * k, y: n.y * k, r: n.r, slot: n.slot, sizes }))
+  const order = prior ? [...rank.filter(id => prior.has(id)), ...rank.filter(id => !prior.has(id))] : rank
+  const now = placeOnScreen(pts, order, EVERYWHERE, { prior })
+  if (prior) for (const [id, l] of now) if (prior.get(id)?.slot >= 0) { steps++; if (prior.get(id).slot !== l.slot) hops++ }
+  heldClashes += clashes(now, pts)
+  prior = now
+}
+check('zooming in, labels keep their side', hops <= steps * 0.01, `${hops} hops in ${steps}`)
+check('and still never cross', heldClashes === 0, `${heldClashes} clashes`)
+
 /* Filtering by tag is the other path through the layout. The topic line
    offers every tag in the collection, satellites' included, and the page
    splits the filtered items into works as it does the whole (ThreadsView). */

@@ -140,11 +140,8 @@ link away. It must hold for a 1962 novel, an album or a podcast as well as a
   rows at most, in the label's own format; arrowing or pointing previews,
   Enter pins. Escape closes; a second Escape unpins; once nothing is pinned,
   Escape clears the filters (2026-11-26).
-- **Pinning frames the neighbourhood.** The camera zooms just enough to frame
-  the pinned dot and its neighbours (80px margin, never out past the fit,
-  never in past 2.5× the fit) — or doesn't move if they are already in view at
-  about that zoom. Never on hover; unpinning never moves the camera. Reduced
-  motion jumps instead of tweening.
+- **Pinning leans in.** A small zoom about the item and a little room made
+  round what it links to; see "Steady movement".
 - **Text that isn't research-shaped.** The kicker is `year · venue`, else
   `year · creator`, else the year. The detail line is
   `creator · venue · year`, with the type's noun standing in for a missing
@@ -265,7 +262,8 @@ the window's height and read as a wall of text.
 - **One window, no page scroll.** The canvas takes the rest of the window
   under the controls; the detail band (118px) sits beneath it. The layout is
   a "world" shaped to the window's aspect ratio, and opens fitted to it.
-- **Move like a map.** Scroll or pinch zooms about the pointer, drag pans,
+- **Move like a map.** Two fingers or a drag pans, a pinch or a mouse wheel
+  zooms about the pointer,
   double-click zooms in (shift: out), `+` `−` `0` from the keyboard, arrows
   pan when the canvas has focus. A strip in the bottom-right corner holds
   `− + fit`. Panning is clamped so the drawing never leaves the window.
@@ -296,6 +294,34 @@ the window's height and read as a wall of text.
   strength. Collections of twelve or fewer have one step and no dots.
 - **Long venues are cut at a word** ("University of Cologne…"); the detail
   band gives them whole. A subtitle after a colon starts its own line.
+
+## Steady movement (2026-12-30)
+
+Sara found the graph clunky and hard to use. She wants "a bit of zoom and node
+adjustment to focus and highlight things, in combination with subtle
+highlighting of the subgraph itself", after the map in her music library. The
+graph moves only to help you look at something, by a little, and goes back.
+
+- **A pin leans in.** At most 1.25× about the item itself, so it stays under
+  the pointer, sliding only when a link would be out of view. That is under the
+  1.3× that crosses a detail step. One pin after another doesn't zoom again.
+- **Things step apart, a little.** The pinned item holds still; what it links
+  to, and any dot in the way of a name, shifts by 22px at most. Nothing is
+  pulled toward the pin: places still mean similarity.
+- **Clearing undoes it:** camera, dots and labels go back as they were, unless
+  the map has been moved by hand since. A hand on the map always takes over.
+- **The subgraph is highlighted, the rest goes quiet.** The pin's lines are
+  blue, its links wear a fine blue ring, and lines among them keep their ink.
+  The rest drops to about 40%, or 60% when only pointed at. With a pin set,
+  pointing elsewhere adds to the picture and takes nothing away.
+- **Labels keep their side of the dot.** They ride with their dots while the
+  camera moves and are arranged afresh once it rests. Round a pin, a label
+  the pin doesn't concern stays put or steps out. Hovering rearranges nothing.
+- **A still pointer points at nothing new.** When the graph moves under it,
+  hovering waits until the pointer moves.
+
+The rules are pure functions in `camera.mjs` and `placeOnScreen`, checked by
+`check-threads` and `check-graph`.
 
 ## Where /threads comes from
 

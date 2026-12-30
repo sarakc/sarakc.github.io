@@ -1,15 +1,17 @@
 <script setup>
-import { ref, reactive, computed, watch, nextTick, onMounted, onUpdated, onBeforeUnmount } from 'vue'
+import { ref, shallowRef, reactive, computed, watch, nextTick, onMounted, onUpdated, onBeforeUnmount } from 'vue'
 import {
   layoutGraph, subLayout, levelCounts, levelAtZoom, zoomForLevel, rankItems, placeOnScreen, slots, labelSize, boxAt,
   edgePath, ghostPath, kicker, labelVenue, TITLE_LINE, YEAR_LINE,
 } from './graph.mjs'
 import { restPoints, fanPoints } from './orbits.mjs'
 import { markFor } from './types.mjs'
-import { frameCamera } from './camera.mjs'
+import { frameCamera, glideMs, onTheWay, smooth, stepApart, wheelIntent } from './camera.mjs'
 
 /* The graph fills the space it is given — never more than the window — and
-   you move around it like a map: scroll or pinch to zoom, drag to pan.
+   you move around it like a map: two fingers or a drag to move, pinch or a
+   mouse wheel to zoom. It holds still otherwise: a label keeps its side of
+   its dot, and pinning makes one small glide that clearing undoes.
    Type stays one size at every zoom; labels that would collide are left out
    until zooming in makes room for them. Zoom is also the detail control:
    zoomed out shows the main works, the fitted view adds the talks and
@@ -59,10 +61,12 @@ watch(() => [props.items, props.pairs, aspect.value], ([items, pairs, a]) => {
   full.value = layoutGraph(items, pairs, { aspect: a })
   generation.value += 1
   setHover(null)
+  before = null
+  setNudge(new Map(), false)
   fitView(false)
   /* A pin that arrives with the drawing (a link, a search) opens framed,
      without a fly-in. */
-  if (props.selectedId) { frameItem(props.selectedId, { animate: false }); framedWithLayout = props.selectedId }
+  if (props.selectedId) { frameItem(props.selectedId, { animate: false }); framedWithLayout = props.selectedId; before = wholeView() }
   nextTick(measureControls)
 }, { immediate: true })
 
@@ -100,21 +104,53 @@ function clampPan(c) {
 
 const reduceMotion = typeof window !== 'undefined' &&
   window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+
+/* The view the labels are arranged for: where a glide is going, or where the
+   camera last came to rest. While the camera moves, labels ride along with
+   their dots and are only arranged afresh for the next view, so nothing hops
+   about on the way. `slots` is an arrangement to go back to (null: the
+   opening one); left out, the arrangement on screen is kept where it fits. */
+const view = shallowRef({ k: 1, x: 0, y: 0 })
+
 let tween = 0
-function moveTo(target, animate = true) {
+let gliding = false
+function stopGlide() {
   cancelAnimationFrame(tween)
-  if (!animate || reduceMotion) { Object.assign(cam, target); return }
+  gliding = false
+}
+function moveTo(target, { animate = true, ms = 260, slots } = {}) {
+  stopGlide()
+  clearTimeout(restTimer)
+  const to = { k: target.k, x: target.x, y: target.y }
+  view.value = slots === undefined ? { ...to } : { ...to, slots }
+  if (!animate || reduceMotion) { Object.assign(cam, to); return }
   const from = { ...cam }
   const t0 = performance.now()
+  gliding = true
   const step = now => {
-    const u = Math.min(1, (now - t0) / 260)
-    const e = 1 - (1 - u) ** 3
-    cam.k = from.k + (target.k - from.k) * e
-    cam.x = from.x + (target.x - from.x) * e
-    cam.y = from.y + (target.y - from.y) * e
+    const u = Math.min(1, Math.max(0, (now - t0) / ms))
+    Object.assign(cam, onTheWay(from, to, u))
     if (u < 1) tween = requestAnimationFrame(step)
+    else gliding = false
   }
   tween = requestAnimationFrame(step)
+}
+/* A run of presses adds up from where the last one was going. */
+const heading = () => (gliding ? { k: view.value.k, x: view.value.x, y: view.value.y } : { ...cam })
+
+/* Once a hand on the map has stopped, labels settle for the new view. */
+let restTimer = 0
+function restSoon() {
+  clearTimeout(restTimer)
+  restTimer = setTimeout(() => { view.value = { ...cam } }, 140)
+}
+/* Moving the map by hand takes it over: clearing the pin then leaves it be. */
+let before = null
+const wholeView = () => ({ ...fitted(), slots: null })
+function byHand() {
+  stopGlide()
+  before = null
+  restSoon()
 }
 
 function fitView(animate = true) {
@@ -122,15 +158,51 @@ function fitView(animate = true) {
   const f = fitted()
   fitK = f.k
   fitScale.value = f.k
-  moveTo(f, animate)
+  before = null
+  moveTo(f, { animate, slots: props.selectedId ? undefined : null })
 }
 
-function zoomAt(px, py, factor, animate = false) {
-  const k = Math.min(maxK(), Math.max(minK(), cam.k * factor))
-  const r = k / cam.k
-  moveTo(clampPan({ k, x: px - (px - cam.x) * r, y: py - (py - cam.y) * r }), animate)
+function zoomed(from, px, py, factor) {
+  const k = Math.min(maxK(), Math.max(minK(), from.k * factor))
+  const r = k / from.k
+  return clampPan({ k, x: px - (px - from.x) * r, y: py - (py - from.y) * r })
 }
-const zoomBy = factor => zoomAt(size.w / 2, (size.h - CONTROLS) / 2, factor, true)
+/* The buttons, the keys and a double-click: one short glide. */
+function glideZoom(px, py, factor) {
+  before = null
+  moveTo(zoomed(heading(), px, py, factor))
+}
+const zoomBy = factor => glideZoom(size.w / 2, (size.h - CONTROLS) / 2, factor)
+
+/* ── stepping apart ───────────────────────────────────────────────────── */
+
+/* Small shifts from the settled places round a pin, in screen px
+   (camera.mjs, stepApart): id → { dx, dy }. `nudge` is where the dots are
+   now, `nudgeTo` where they are going. */
+const nudge = shallowRef(new Map())
+const nudgeTo = shallowRef(new Map())
+let nudgeTween = 0
+function setNudge(to, animate = true) {
+  cancelAnimationFrame(nudgeTween)
+  if (!to.size && !nudge.value.size) { if (nudgeTo.value.size) nudgeTo.value = to; return }
+  nudgeTo.value = to
+  if (!animate || reduceMotion) { nudge.value = to; return }
+  const from = nudge.value
+  const ids = [...new Set([...from.keys(), ...to.keys()])]
+  const none = { dx: 0, dy: 0 }
+  const t0 = performance.now()
+  const step = now => {
+    const u = Math.min(1, Math.max(0, (now - t0) / 420))
+    if (u >= 1) { nudge.value = to; return }
+    const e = smooth(u)
+    nudge.value = new Map(ids.map(id => {
+      const a = from.get(id) || none, b = to.get(id) || none
+      return [id, { dx: a.dx + (b.dx - a.dx) * e, dy: a.dy + (b.dy - a.dy) * e }]
+    }))
+    nudgeTween = requestAnimationFrame(step)
+  }
+  nudgeTween = requestAnimationFrame(step)
+}
 
 /* ── what is on show ──────────────────────────────────────────────────── */
 
@@ -179,47 +251,124 @@ function showLevel(lv) {
   if (lv === level.value) return
   if (counts.value.length === 3 && lv === 1) { fitView(); return }
   const target = zoomForLevel(lv, counts.value.length) * fitScale.value
-  zoomBy(target / cam.k)
+  zoomBy(target / heading().k)
 }
 const LEVEL_WORDS = ['the main pieces of work', 'with the talks and posters that presented them', 'everything']
 const levelTitle = i => (i === counts.value.length - 1
   ? `Zoom in to show all ${counts.value[i]}`
   : `${i < level.value ? 'Zoom out' : 'Zoom'} to show ${counts.value[i]}, ${LEVEL_WORDS[i]}`)
 
-/* Pinning zooms just enough to frame the item and its neighbours — or not
-   at all, if they are already in view at about the right zoom. A satellite
-   frames its paper's neighbourhood. Unpinning never moves the camera. */
+/* Pinning leans in: a small zoom about the item, a slide only as far as its
+   links need, and a little room made round them. The rest keep their places.
+   A satellite frames its paper's neighbourhood. */
 function frameItem(id, { animate = true } = {}) {
   if (!size.w || !id) return
   const f = famId(id)
   const byId = new Map(layout.value.nodes.map(n => [n.id, n]))
   const n = byId.get(f)
   if (!n) return
-  const members = [n, ...[...(layout.value.adjacency.get(f) || [])].map(x => byId.get(x)).filter(Boolean)]
+  const links = [...(layout.value.adjacency.get(f) || [])].map(x => byId.get(x)).filter(Boolean)
+  const members = [n, ...links]
   const box = {
     x0: Math.min(...members.map(m => m.x)), y0: Math.min(...members.map(m => m.y)),
     x1: Math.max(...members.map(m => m.x)), y1: Math.max(...members.map(m => m.y)),
   }
-  const target = frameCamera({ box, cam: { ...cam }, size: { w: size.w, h: size.h }, fitK, maxK: maxK(), controls: CONTROLS })
-  if (target) moveTo(clampPan(target), animate)
+  const from = heading()
+  const to = frameCamera({ at: n, box, cam: from, size: { w: size.w, h: size.h }, fitK, maxK: maxK(), controls: CONTROLS }) || from
+  const lifted = new Set(members.map(m => m.id))
+  const marks = layout.value.nodes.map(m => {
+    const x = m.x * to.k + to.x, y = m.y * to.k + to.y
+    const dot = { x0: x - m.r, y0: y - m.r, x1: x + m.r, y1: y + m.r }
+    if (!lifted.has(m.id)) return { id: m.id, box: dot }
+    /* Its name counts too, on the side where it now stands. */
+    const s = sizes.value.get(m.id).short
+    const opts = slots({ x, y, r: m.r }, s, true)
+    const o = opts.find(q => q.slot === lastSlots?.get(m.id)?.slot) ?? opts.find(q => q.slot === m.slot) ?? opts[0]
+    const b = boxAt(o.lx, o.ly, o.anchor, s)
+    return {
+      id: m.id, lifted: true, fixed: m.id === f,
+      box: { x0: Math.min(b.x0, dot.x0), y0: Math.min(b.y0, dot.y0), x1: Math.max(b.x1, dot.x1), y1: Math.max(b.y1, dot.y1) },
+    }
+  })
+  setNudge(stepApart(marks), animate)
+  moveTo(to, { animate, ms: glideMs(from, to, n) })
 }
-watch(() => props.selectedId, id => {
+/* Clearing the pin undoes the glide, unless the map has been moved since. */
+watch(() => props.selectedId, (id, was) => {
   const already = framedWithLayout === id
   framedWithLayout = null
-  if (id && !already) frameItem(id)
-}, { flush: 'post' })
+  if (id) {
+    if (already) return
+    if (!was) before = { ...heading(), slots: restSlots }
+    frameItem(id)
+    return
+  }
+  setNudge(new Map())
+  if (before) {
+    const back = before
+    before = null
+    moveTo(back, { ms: glideMs(heading(), back, { x: full.value.width / 2, y: full.value.height / 2 }), slots: back.slots })
+  }
+})
 
 const canZoomIn = computed(() => cam.k < maxK() - 1e-3)
 const canZoomOut = computed(() => cam.k > minK() + 1e-3)
 
-/* Scroll or pinch zooms about the pointer. A pinch arrives as a wheel event
-   with ctrlKey and small deltas; a mouse wheel in lines. */
+/* Two fingers on a trackpad move the graph; a pinch or a mouse wheel zooms
+   about the pointer. A pinch follows the fingers; a wheel's notches are eased
+   into one movement. */
+let gesture = null
+let wheelTo = null   // { k, px, py } a mouse wheel is easing toward
+let wheelFrame = 0
 function onWheel(e) {
   e.preventDefault()
+  if (e.target.closest?.('.controls')) return
+  const now = performance.now()
+  const kind = wheelIntent(e, gesture, now)
+  gesture = { kind, at: now }
+  holdHover(e)
+  if (kind === 'pan') {
+    stopWheel()
+    byHand()
+    if (hoveredId.value) setHover(null)
+    Object.assign(cam, clampPan({ k: cam.k, x: cam.x - e.deltaX, y: cam.y - e.deltaY }))
+    return
+  }
   const rect = stage.value.getBoundingClientRect()
-  const rate = e.ctrlKey ? 0.01 : e.deltaMode === 1 ? 0.05 : 0.0015
-  zoomAt(e.clientX - rect.left, e.clientY - rect.top, Math.exp(-e.deltaY * rate))
+  const px = e.clientX - rect.left, py = e.clientY - rect.top
+  const delta = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY
+  const factor = Math.min(1.25, Math.max(0.8, Math.exp(-delta * (e.ctrlKey ? 0.01 : 0.0015))))
+  byHand()
+  if (e.ctrlKey || reduceMotion) {
+    stopWheel()
+    Object.assign(cam, zoomed(cam, px, py, factor))
+    return
+  }
+  wheelTo = { k: Math.min(maxK(), Math.max(minK(), (wheelTo?.k ?? cam.k) * factor)), px, py }
+  if (!wheelFrame) wheelFrame = requestAnimationFrame(t => easeWheel(t, t))
 }
+function stopWheel() {
+  cancelAnimationFrame(wheelFrame)
+  wheelFrame = 0
+  wheelTo = null
+}
+function easeWheel(now, last) {
+  if (!wheelTo) { wheelFrame = 0; return }
+  const { k, px, py } = wheelTo
+  const near = Math.abs(k / cam.k - 1) < 0.002
+  const share = near ? 1 : 1 - Math.exp(-Math.max(8, now - last) / 80)
+  Object.assign(cam, zoomed(cam, px, py, (k / cam.k) ** share))
+  restSoon()
+  if (near) { stopWheel(); return }
+  wheelFrame = requestAnimationFrame(t => easeWheel(t, now))
+}
+
+/* When the graph moves under a pointer that is holding still, whatever slides
+   beneath it hasn't been pointed at: hovering waits for the pointer to move. */
+let still = null
+function holdHover(e) { still = { x: e.clientX, y: e.clientY } }
+const isStill = e => Boolean(still) && Math.hypot(e.clientX - still.x, e.clientY - still.y) < 3
+function onEnter(id, e) { if (!isStill(e)) setHover(id) }
 
 /* Drag anywhere to pan. A press only becomes a drag once it has moved, so a
    click on a node is still a click; the click that ends a drag is swallowed. */
@@ -228,18 +377,26 @@ let swallowClick = false
 const dragging = ref(false)
 function onPointerDown(e) {
   if (e.button !== 0 || e.target.closest('.controls')) return
+  stopWheel()
+  stopGlide()
+  if (view.value.k !== cam.k || view.value.x !== cam.x || view.value.y !== cam.y) restSoon()
   press = { id: e.pointerId, sx: e.clientX, sy: e.clientY, x: cam.x, y: cam.y, dragging: false }
 }
 function onPointerMove(e) {
+  if (still && !isStill(e)) {
+    still = null
+    const under = e.target.closest?.('[data-id]')
+    if (under && !press) setHover(under.dataset.id)
+  }
   if (!press || e.pointerId !== press.id) return
   const dx = e.clientX - press.sx, dy = e.clientY - press.sy
   if (!press.dragging && Math.hypot(dx, dy) < 4) return
   if (!press.dragging) {
     press.dragging = true
     dragging.value = true
-    cancelAnimationFrame(tween)
     stage.value.setPointerCapture(e.pointerId)
   }
+  byHand()
   Object.assign(cam, clampPan({ k: cam.k, x: press.x + dx, y: press.y + dy }))
 }
 function onPointerUp() {
@@ -254,7 +411,7 @@ function onPointerUp() {
 function onDblClick(e) {
   if (!e.target.classList.contains('backdrop')) return
   const rect = stage.value.getBoundingClientRect()
-  zoomAt(e.clientX - rect.left, e.clientY - rect.top, e.shiftKey ? 1 / 1.8 : 1.8, true)
+  glideZoom(e.clientX - rect.left, e.clientY - rect.top, e.shiftKey ? 1 / 1.8 : 1.8)
 }
 
 function onKey(e) {
@@ -263,7 +420,11 @@ function onKey(e) {
   if (e.key === '+' || e.key === '=') zoomBy(1.4)
   else if (e.key === '-' || e.key === '_') zoomBy(1 / 1.4)
   else if (e.key === '0') fitView()
-  else if (pan && e.target === stage.value) moveTo(clampPan({ k: cam.k, x: cam.x + pan[0], y: cam.y + pan[1] }))
+  else if (pan && e.target === stage.value) {
+    const from = heading()
+    before = null
+    moveTo(clampPan({ k: from.k, x: from.x + pan[0], y: from.y + pan[1] }))
+  }
   else return
   e.preventDefault()
 }
@@ -272,10 +433,12 @@ function onKey(e) {
 
 const toScreen = n => ({ x: n.x * cam.k + cam.x, y: n.y * cam.k + cam.y })
 
-const points = computed(() => new Map(layout.value.nodes.map(n => {
-  const p = toScreen(n)
-  return [n.id, { id: n.id, x: p.x, y: p.y, r: n.r }]
-})))
+/* The dots seen from a camera, with their shifts round a pin. */
+const project = (nodes, c, shifts) => new Map(nodes.map(n => {
+  const o = shifts.get(n.id)
+  return [n.id, { id: n.id, x: n.x * c.k + c.x + (o?.dx || 0), y: n.y * c.k + c.y + (o?.dy || 0), r: n.r }]
+}))
+const points = computed(() => project(layout.value.nodes, cam, nudge.value))
 
 /* The families whose copies are fanned out and labelled: the pinned one,
    and the one hovered or previewed, so pointing at something else never
@@ -297,13 +460,13 @@ let foldTimer = 0
    at rest, fanned out beside it when its family is focused. Copies keep a
    constant screen size and distance, so they are placed after projection.
    dx/dy are offsets from the paper's dot; x/y where the copy is now. */
-const satPoints = computed(() => {
+function copiesAt(P, fanned) {
   const out = new Map()   // parent id → [{ id, item, x, y, dx, dy, r, colour, year, venue, kicker }]
   const nodeById = new Map(layout.value.nodes.map(n => [n.id, n]))
   for (const [parent, list] of props.satellites) {
-    const p = points.value.get(parent)
+    const p = P.get(parent)
     if (!p) continue
-    const out0 = satFamilies.value.has(parent)
+    const out0 = fanned.has(parent)
     const at = out0 ? fanPoints(p, list.length) : restPoints(p, list.map(i => i.id))
     out.set(parent, at.map((o, i) => ({
       id: list[i].id,
@@ -320,7 +483,8 @@ const satPoints = computed(() => {
     })))
   }
   return out
-})
+}
+const satPoints = computed(() => copiesAt(points.value, satFamilies.value))
 const satsOf = id => satPoints.value.get(id) || []
 
 /* Edges are redrawn in screen space, so a stroke keeps its weight at every
@@ -384,24 +548,10 @@ const sizes = computed(() => {
   }))
 })
 
-/* Who gets a label first: the pinned item, then what it links to, strongest
-   link first, then everything else by how much it anchors the collection.
-   A focused work's satellites are labelled right after it. */
-const labelOrder = computed(() => {
-  const first = []
-  const s = props.selectedId ? famId(props.selectedId) : null
-  const family = id => (satFamilies.value.has(id) ? satsOf(id).map(x => x.id) : [])
-  if (s && layout.value.adjacency.has(s)) {
-    first.push(s, ...family(s))
-    const linked = layout.value.edges
-      .filter(e => e.source.id === s || e.target.id === s)
-      .sort((a, b) => (b.score ?? b.weight) - (a.score ?? a.weight))
-      .map(e => (e.source.id === s ? e.target.id : e.source.id))
-    first.push(...linked)
-  }
-  for (const F of satFamilies.value) if (F !== s) first.push(F, ...family(F))
-  const seen = new Set(first)
-  return [...first, ...rank.value.filter(id => !seen.has(id))]
+/* The pinned item's family: always fanned out and labelled. */
+const pinFam = computed(() => {
+  const f = props.selectedId ? famId(props.selectedId) : null
+  return f && layout.value.adjacency.has(f) ? f : null
 })
 
 /* Finished works (tier 1) may set their label further off rather than go unnamed. */
@@ -409,22 +559,92 @@ const tierOne = computed(() => layout.value.nodes.filter(n => markFor(n).tier ==
 
 const controlsBox = ref(null)
 const satBox = x => ({ x0: x.x - x.r - 2, y0: x.y - x.r - 2, x1: x.x + x.r + 2, y1: x.y + x.r + 2 })
-const placed = computed(() => {
+const asPoint = x => {
+  const z = measured({ kicker: x.kicker, year: x.year, venue: x.venue }, [])
+  return { id: x.id, x: x.x, y: x.y, r: x.r, sizes: { full: z, short: z }, slot: 0 }
+}
+const bounds = () => ({ x0: 6, y0: 6, x1: size.w - 6, y1: size.h - 6 })
+
+/* The arrangements last on screen: any, and with nothing pinned. */
+let lastSlots = null
+let restSlots = null
+
+/* Where each label stands for `view`: which side of its dot, and how much of
+   its title. Who goes first: the pinned item, then its talks and posters,
+   then what it links to, strongest link first; then labels already on show,
+   then the rest by how much they anchor the collection. Hovering is not part
+   of this: pointing at something never rearranges the others. */
+const arranged = computed(previous => {
   void fontsReady.value
+  const v = view.value
+  const prior = 'slots' in v ? v.slots : previous?.at
   const S = sizes.value
-  const pts = layout.value.nodes.map(n => ({ ...points.value.get(n.id), sizes: S.get(n.id), slot: n.slot }))
-  /* Every satellite dot is something labels avoid; the fanned families'
-     satellites take part as points, labelled with their kickers. */
-  const famSats = [...satFamilies.value].flatMap(satsOf)
-  for (const x of famSats) {
-    const z = measured({ kicker: x.kicker, year: x.year, venue: x.venue }, [])
-    pts.push({ id: x.id, x: x.x, y: x.y, r: x.r, sizes: { full: z, short: z }, slot: 0 })
+  const f = pinFam.value
+  const at = project(layout.value.nodes, v, nudgeTo.value)
+  const copies = copiesAt(at, new Set(f ? [f] : []))
+  const family = (f && copies.get(f)) || []
+  const pts = [...layout.value.nodes.map(n => ({ ...at.get(n.id), sizes: S.get(n.id), slot: n.slot })), ...family.map(asPoint)]
+  const others = [...copies].filter(([parent]) => parent !== f).flatMap(([, list]) => list)
+  const first = f ? [f, ...family.map(x => x.id), ...layout.value.edges
+    .filter(e => e.source.id === f || e.target.id === f)
+    .sort((a, b) => (b.score ?? b.weight) - (a.score ?? a.weight))
+    .map(e => (e.source.id === f ? e.target.id : e.source.id))] : []
+  const seen = new Set(first)
+  const rest = rank.value.filter(id => !seen.has(id))
+  const order = [...first, ...rest.filter(id => prior?.has(id)), ...rest.filter(id => !prior?.has(id))]
+  /* Going back to an arrangement brings back that very one. Round a pin,
+     labels it doesn't concern stay exactly as they were or step out. */
+  const out = v.slots && !f ? v.slots : placeOnScreen(pts, order, bounds(), {
+    hold: f && previous && !('slots' in v) ? new Set(rest) : null,
+    avoid: [...others.map(satBox), ...(controlsBox.value ? [controlsBox.value] : [])],
+    always: f ? [f] : [], reach: tierOne.value, protect: family.map(x => x.id), prior,
+  })
+  lastSlots = out
+  if (!props.selectedId) restSlots = out
+  return { at: out, from: new Map(pts.map(p => [p.id, p])), order, settled: v }
+})
+
+const shifted = (b, dx, dy) => ({ x0: b.x0 + dx, y0: b.y0 + dy, x1: b.x1 + dx, y1: b.y1 + dy })
+const crosses = (a, b) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1
+
+/* The labels as they are now: each rides with its dot. On the way to
+   somewhere else, one that would run into a more important label waits. */
+const placed = computed(() => {
+  const { at, from, order, settled } = arranged.value
+  const moving = Math.abs(settled.k / cam.k - 1) > 1e-3
+  const sats = new Map(satsOf(pinFam.value).map(x => [x.id, x]))
+  const out = new Map()
+  const boxes = []
+  for (const id of order) {
+    const l = at.get(id)
+    const p = points.value.get(id) || sats.get(id)
+    if (!l || !p) continue
+    const a = from.get(id)
+    const dx = p.x - a.x, dy = p.y - a.y
+    const box = shifted(l.box, dx, dy)
+    if (moving && boxes.some(b => crosses(b, box))) continue
+    boxes.push(box)
+    out.set(id, {
+      ...l, lx: l.lx + dx, ly: l.ly + dy, box,
+      leader: l.leader && { x1: l.leader.x1 + dx, y1: l.leader.y1 + dy, x2: l.leader.x2 + dx, y2: l.leader.y2 + dy },
+    })
   }
-  const others = [...satPoints.value].filter(([parent]) => !satFamilies.value.has(parent)).flatMap(([, list]) => list)
-  const avoid = [...others.map(satBox), ...(controlsBox.value ? [controlsBox.value] : [])]
-  const s = props.selectedId ? famId(props.selectedId) : null
-  return placeOnScreen(pts, labelOrder.value, { x0: 6, y0: 6, x1: size.w - 6, y1: size.h - 6 },
-    { avoid, always: s ? [s] : [], reach: tierOne.value, protect: famSats.map(x => x.id) })
+  return out
+})
+
+/* A paper pointed at, not pinned: its talks and posters fan out, named where
+   there is room among what is already there. */
+const hoverSats = computed(() => {
+  const sats = [...satFamilies.value].filter(f => f !== pinFam.value).flatMap(satsOf)
+  if (!sats.length) return new Map()
+  const avoid = [
+    ...[...placed.value.values()].map(l => l.box),
+    ...[...points.value.values()].map(satBox),
+    ...(controlsBox.value ? [controlsBox.value] : []),
+  ]
+  const full = hoverLabel.value
+  if (full) avoid.push(full.box)
+  return placeOnScreen(sats.map(asPoint), sats.map(x => x.id), bounds(), { avoid })
 })
 
 /* A hovered item whose label is left out or cut short shows it whole, on top. */
@@ -439,26 +659,30 @@ function forcedLabel(id, slot) {
   return { lx: o.lx, ly: o.ly, anchor: o.anchor, box: boxAt(o.lx, o.ly, o.anchor, size), full: true }
 }
 
+const hoverLabel = computed(() => {
+  const h = hoveredId.value || (peek.value && famId(peek.value))
+  if (!h || placed.value.get(h)?.full) return null
+  const n = layout.value.nodes.find(x => x.id === h)
+  const at = n && forcedLabel(h, placed.value.get(h)?.slot ?? n.slot)
+  return at ? { node: n, ...at, forced: true } : null
+})
 const labels = computed(() => {
   const out = []
   const nodeById = new Map(layout.value.nodes.map(n => [n.id, n]))
-  const h = hoveredId.value || (peek.value && famId(peek.value))
   for (const [id, at] of placed.value) {
-    if (parentOf.value.has(id)) continue
-    if (id === h && !at.full) continue
+    if (parentOf.value.has(id) && !nodeById.has(id)) continue
+    if (id === hoverLabel.value?.node.id) continue
     out.push({ node: nodeById.get(id), ...at, forced: false })
   }
-  if (h && !(placed.value.get(h)?.full)) {
-    const at = forcedLabel(h, placed.value.get(h)?.slot ?? nodeById.get(h)?.slot)
-    if (at) out.push({ node: nodeById.get(h), ...at, forced: true })
-  }
+  if (hoverLabel.value) out.push(hoverLabel.value)
   return out
 })
 const labelFor = computed(() => new Map(labels.value.map(l => [l.node.id, l])))
 /* The fanned families' satellites, each labelled with its kicker only: the
    title is already on the paper's label. */
 const satLabels = computed(() => [...satFamilies.value].flatMap(satsOf)
-  .filter(x => placed.value.has(x.id)).map(x => ({ sat: x, ...placed.value.get(x.id) })))
+  .map(x => ({ sat: x, at: placed.value.get(x.id) || hoverSats.value.get(x.id) }))
+  .filter(x => x.at).map(x => ({ sat: x.sat, ...x.at })))
 
 /* ── focus ────────────────────────────────────────────────────────────── */
 
@@ -473,8 +697,14 @@ const peek = computed(() => {
   const id = props.peekId
   return id && layout.value.adjacency.has(famId(id)) ? id : null
 })
-const focusId = computed(() => hoveredId.value || peek.value || props.selectedId)
-/* Registered here, once focusId exists: it reads it straight away. */
+/* A pin holds the focus; pointing elsewhere adds to it and takes nothing
+   away. With nothing pinned, what you point at is the focus. */
+const pointedFam = computed(() => {
+  const id = hoveredId.value || peek.value
+  return id ? famId(id) : null
+})
+const focusFam = computed(() => pinFam.value || pointedFam.value)
+/* Registered here, once peek exists: it reads it straight away. */
 watch(wantedFamilies, key => {
   clearTimeout(foldTimer)
   const want = key ? key.split(' ') : []
@@ -490,27 +720,33 @@ watch(wantedFamilies, key => {
 }, { immediate: true })
 
 /* Focus on a satellite is focus on its parent's family. */
+const linked = id => Boolean(focusFam.value) && Boolean(layout.value.adjacency.get(focusFam.value)?.has(famId(id)))
 function isNear(id) {
-  if (!focusId.value) return true
-  const f = famId(focusId.value)
+  if (!focusFam.value) return true
   const g = famId(id)
-  return g === f || layout.value.adjacency.get(f)?.has(g)
+  return g === focusFam.value || g === pointedFam.value || linked(id)
 }
 
+/* The focus's own lines light; lines among what it links to stay as they
+   were, so the group still reads as one; the rest go quiet. */
 function edgeState(edge) {
-  const f = focusId.value && famId(focusId.value)
+  const f = focusFam.value
   const rest = edge.explicit ? 'explicit' : edge.weak ? 'weak' : 'rest'
   if (!f) return rest
-  return edge.source === f || edge.target === f ? 'lit' : 'far'
+  if (edge.source === f || edge.target === f) return 'lit'
+  if (edge.source === pointedFam.value || edge.target === pointedFam.value) return 'touched'
+  return linked(edge.source) && linked(edge.target) ? rest : 'far'
 }
 
-function pick(id) {
+function pick(id, e) {
   if (swallowClick) return
+  if (e?.type === 'click') holdHover(e)
   emit('select', props.selectedId === id ? null : id)
 }
 
-function clearPick() {
+function clearPick(e) {
   if (swallowClick) return
+  holdHover(e)
   emit('select', null)
 }
 
@@ -518,9 +754,12 @@ function clearPick() {
 function onNodeFocus(id) {
   focusedId.value = id
   setHover(id)
+  /* A press gives focus too: moving then would pull the item from under it. */
+  if (!stage.value?.querySelector('.node:focus-visible')) return
   const p = points.value.get(famId(id))
   if (!p) return
   if (p.x < 60 || p.x > size.w - 60 || p.y < 60 || p.y > size.h - CONTROLS - 60) {
+    before = null
     moveTo(clampPan({ k: cam.k, x: cam.x + size.w / 2 - p.x, y: cam.y + (size.h - CONTROLS) / 2 - p.y }))
   }
 }
@@ -605,7 +844,7 @@ onMounted(() => {
     if (changed) {
       fitView(false)
       /* A pinned item stays framed as the window changes. */
-      if (props.selectedId) frameItem(props.selectedId, { animate: false })
+      if (props.selectedId) { frameItem(props.selectedId, { animate: false }); before = wholeView() }
       measureControls()
     }
   })
@@ -617,7 +856,10 @@ onMounted(() => {
 onBeforeUnmount(() => {
   ro?.disconnect()
   stage.value?.removeEventListener('wheel', onWheel)
-  cancelAnimationFrame(tween)
+  stopGlide()
+  stopWheel()
+  cancelAnimationFrame(nudgeTween)
+  clearTimeout(restTimer)
   clearTimeout(foldTimer)
   clearTimeout(rescueTimer)
 })
@@ -629,9 +871,9 @@ defineExpose({ fitView })
   <div
     ref="stage"
     class="stage"
-    :class="{ dragging }"
+    :class="{ dragging, pinned: pinFam }"
     tabindex="0"
-    aria-label="Graph of the collection. Scroll or pinch to zoom, drag to move, 0 to fit."
+    aria-label="Graph of the collection. Scroll or drag to move, pinch or press plus and minus to zoom, 0 to fit."
     @pointerdown="onPointerDown"
     @pointermove="onPointerMove"
     @pointerup="onPointerUp"
@@ -676,15 +918,16 @@ defineExpose({ fitView })
         <template v-for="node in layout.nodes" :key="node.id">
         <g
           class="node"
-          :class="{ dim: !isNear(node.id), on: node.id === selectedId }"
+          :class="{ dim: !isNear(node.id), on: node.id === selectedId, near: linked(node.id) }"
+          :data-id="node.id"
           role="button"
           tabindex="0"
           :aria-label="`${node.title}${node.year ? `, ${node.year}` : ''}${node.venue ? `, ${node.venue}` : ''}`"
           :aria-pressed="node.id === selectedId"
-          @click="pick(node.id)"
+          @click="pick(node.id, $event)"
           @keydown.enter.prevent="pick(node.id)"
           @keydown.space.prevent="pick(node.id)"
-          @mouseenter="setHover(node.id)"
+          @mouseenter="onEnter(node.id, $event)"
           @mouseleave="setHover(null)"
           @focus="onNodeFocus(node.id)"
           @blur="onNodeBlur"
@@ -730,14 +973,15 @@ defineExpose({ fitView })
           :key="sat.id"
           class="node sat"
           :class="{ dim: !isNear(sat.id), on: sat.id === selectedId, live: satFamilies.has(node.id) }"
+          :data-id="sat.id"
           role="button"
           tabindex="0"
           :aria-label="`${sat.item.title}${sat.year ? `, ${sat.year}` : ''}${sat.venue ? `, ${sat.venue}` : ''}`"
           :aria-pressed="sat.id === selectedId"
-          @click="pick(sat.id)"
+          @click="pick(sat.id, $event)"
           @keydown.enter.prevent="pick(sat.id)"
           @keydown.space.prevent="pick(sat.id)"
-          @mouseenter="setHover(sat.id)"
+          @mouseenter="onEnter(sat.id, $event)"
           @mouseleave="setHover(null)"
           @focus="onNodeFocus(sat.id)"
           @blur="onNodeBlur"
@@ -762,7 +1006,7 @@ defineExpose({ fitView })
         </template>
         <text
           v-for="l in labels"
-          :key="l.node.id + (l.forced ? '-forced' : '')"
+          :key="`${l.node.id}-${l.forced ? 'forced' : l.slot}`"
           class="label"
           :class="{ dim: !isNear(l.node.id), on: l.node.id === selectedId, forced: l.forced || l.crowded, hot: l.node.id === hoveredId }"
           :x="l.lx" :y="l.ly" :text-anchor="l.anchor"
@@ -845,7 +1089,8 @@ defineExpose({ fitView })
 /* A weak pair only stands in where an item has nothing stronger on show. */
 .edge.weak { opacity: 0.1; }
 .edge.lit { fill: var(--accent-blue); opacity: 0.8; }
-.edge.far { opacity: 0.045; }
+.edge.touched { opacity: 0.36; }
+.edge.far { opacity: 0.08; }
 
 /* The hairline retrace some edges carry. */
 .ghost {
@@ -857,10 +1102,13 @@ defineExpose({ fitView })
 }
 .ghost.weak { opacity: 0.06; }
 .ghost.lit { stroke: var(--accent-blue); opacity: 0.4; }
-.ghost.far { opacity: 0.02; }
+.ghost.far { opacity: 0.04; }
 
-.node { cursor: pointer; transition: opacity 0.18s; }
-.node.dim { opacity: 0.18; }
+/* Quiet, not gone. Pointing at something only softens the rest, after a beat,
+   so crossing the graph doesn't make it flicker; a pin quiets them further. */
+.node { cursor: pointer; transition: opacity 0.25s; }
+.node.dim { opacity: 0.6; transition-delay: 0.08s; }
+.pinned .node.dim { opacity: 0.4; transition-delay: 0s; }
 .node:focus { outline: none; }
 .hit { fill: transparent; }
 
@@ -904,6 +1152,8 @@ defineExpose({ fitView })
 }
 .node:hover .halo,
 .node:focus-visible .halo { opacity: 0.5; }
+/* What a pin links to wears a fine ring of the same blue. */
+.pinned .node.near .halo { stroke: var(--accent-blue); stroke-width: 1.25; opacity: 0.55; }
 .node.on .halo { stroke: var(--accent-blue); opacity: 1; }
 
 
@@ -914,12 +1164,13 @@ defineExpose({ fitView })
   stroke: var(--page-bg);
   stroke-width: 5px;
   stroke-linejoin: round;
-  transition: opacity 0.18s;
+  transition: opacity 0.25s;
 }
-.label.dim { opacity: 0.18; }
+.label.dim { opacity: 0.6; transition-delay: 0.08s; }
+.pinned .label.dim { opacity: 0.36; transition-delay: 0s; }
 /* The hairline from a dot to a label set a little way off. */
 .leader { stroke: var(--page-ink); stroke-width: 0.75; opacity: 0.4; transition: opacity 0.18s; }
-.leader.dim { opacity: 0.08; }
+.leader.dim { opacity: 0.14; }
 .leader.on { stroke: var(--accent-blue); opacity: 0.8; }
 /* A label shown only because it is hovered gets a wider halo: it may sit over others. */
 .label.forced { stroke-width: 9px; }
