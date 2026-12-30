@@ -332,7 +332,7 @@ label parts of "Ink", "Before launch" and "Zoom" above: full titles, the
 year on its own line, the venue, eight positions and leaders at rest.
 
 - **One form:** the year in bold, then the short title on the same line, two
-  lines at most. The venue and the whole title are in the detail line. From 2×
+  lines at most, 13px with the year at 11px. The venue and the whole title are in the detail line. From 2×
   the fit, titles are given whole where there is room.
 - **Two places:** right or left of the dot, level with it. Only what a pin
   links to, and a paper's talks, may stand elsewhere so that they are named.

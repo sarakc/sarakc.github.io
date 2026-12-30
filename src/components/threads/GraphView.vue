@@ -527,9 +527,9 @@ function pen() {
   const sans = root.getPropertyValue('--page-sans') || 'sans-serif'
   const width = (font, text) => { ctx.font = font; return ctx.measureText(text).width }
   return {
-    title: t => width(`14.5px ${serif}`, t),
-    year: t => width(`600 12px ${sans}`, t) + t.length * 0.24,
-    venue: t => width(`400 12px ${sans}`, t) + t.length * 0.24,
+    title: t => width(`13px ${serif}`, t),
+    year: t => width(`600 11px ${sans}`, t) + t.length * 0.22,
+    venue: t => width(`400 11px ${sans}`, t) + t.length * 0.22,
   }
 }
 /* A work's label: the year, then the title on the same line. */
@@ -1175,7 +1175,7 @@ defineExpose({ fitView })
 .label.forced { stroke-width: 9px; }
 .label .kicker {
   font-family: var(--page-sans);
-  font-size: 12px;
+  font-size: 11px;
   letter-spacing: 0.02em;
   font-variant-numeric: tabular-nums;
 }
@@ -1183,7 +1183,7 @@ defineExpose({ fitView })
 .label .venue { font-weight: 400; fill: var(--page-dim); }
 .label .title {
   font-family: var(--page-serif);
-  font-size: 14.5px;
+  font-size: 13px;
   fill: var(--page-ink);
   opacity: 0.86;
 }

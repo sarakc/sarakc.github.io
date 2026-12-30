@@ -151,8 +151,8 @@ check('every radius is a tier radius', radiusOk,
 const norm = t => t.split(/\s+/).filter(Boolean).join(' ')
 const whole = nodes.filter(n => n.lines.join(' ') !== norm(n.title) && !n.lines.at(-1).endsWith('…'))
 check('every label carries the full title', whole.length === 0, whole.map(n => n.id).join(', '))
-const wide = nodes.filter(n => n.lines.some(l => l.length > 30 && l.includes(' ')))
-check('title lines wrap at 30 characters', wide.length === 0, wide.map(n => n.id).join(', '))
+const wide = nodes.filter(n => n.lines.some(l => l.length > 33 && l.includes(' ')))
+check('title lines wrap at 33 characters', wide.length === 0, wide.map(n => n.id).join(', '))
 
 check('a short title stays on one line', wrapTitle('Crystallise').length === 1)
 check('a long title wraps without losing words',

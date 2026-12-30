@@ -17,12 +17,12 @@ const TICKS = 340
    sans — the year, and the venue if there is one — then the full title
    wrapped in the serif. Widths are
    estimates — the SVG is never measured — so they err generous. */
-export const TITLE_LINE = 19     // serif title line height (14.5px type, ~1.3)
-export const YEAR_LINE = 18      // kicker baseline to first title baseline
-const TITLE_CHAR_W = 7
-const YEAR_CHAR_W = 7.8
-const ASCENT = 12                // first baseline sits this far below the block top
-const WRAP = 30                  // characters per title line
+export const TITLE_LINE = 17     // serif title line height (13px type, ~1.3)
+export const YEAR_LINE = 16      // kicker baseline to first title baseline
+const TITLE_CHAR_W = 6.3
+const YEAR_CHAR_W = 7.2
+const ASCENT = 11                // first baseline sits this far below the block top
+const WRAP = 33                  // characters per title line
 const MAX_LINES = 6
 const GAP = 8
 
