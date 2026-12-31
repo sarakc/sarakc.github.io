@@ -52,7 +52,8 @@ edges when the file exists and shared tags when it doesn't. Signals and
 weights live in [`src/components/threads/similarity.mjs`](../../src/components/threads/similarity.mjs):
 same `project` (4), tags (3), title wording (2.5), people (2.5),
 languages (2), methods (1.5), genres (1.5), community (1), explicit `connects` (3), year
-closeness (0.75). Shared values count more the rarer they are. The file holds
+closeness (0.75). Shared values count more the rarer they are; two different
+`project` keys count for nothing, not against. The file holds
 each item's eight strongest pairs above a score of 0.2, plus its nearest
 `weak` ones below it; the page draws each visible item's three strongest.
 Rebuild after editing items: `check-graph` fails while the file is out of date.

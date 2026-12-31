@@ -14,8 +14,8 @@ const WORDS = {
   english: 'English', spanish: 'Spanish', semitic: 'Semitic', romance: 'Romance',
 }
 
-/* Whole tags whose hyphen belongs to the word. */
-const PHRASES = { 'low-resource': 'low-resource', 'southern-quechua': 'Southern Quechua', 'word-and-paradigm': 'word-and-paradigm', 'human-in-the-loop': 'human-in-the-loop' }
+/* Whole tags that keep their hyphen, or need more words to be clear. */
+const PHRASES = { 'number': 'grammatical number', 'low-resource': 'low-resource', 'southern-quechua': 'Southern Quechua', 'word-and-paradigm': 'word-and-paradigm', 'human-in-the-loop': 'human-in-the-loop' }
 
 export function tagLabel(tag, labels = {}) {
   if (labels && Object.prototype.hasOwnProperty.call(labels, tag)) return labels[tag]

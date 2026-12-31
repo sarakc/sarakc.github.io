@@ -223,7 +223,9 @@ nearest-neighbour search.
   tags (3), title wording (2.5), co-authors (2.5), languages (2), methods
   (1.5), venue community (1), explicit `connects` (3), year closeness (0.75).
   Shared values count more the rarer they are. A signal neither item has
-  data for is left out rather than scored zero.
+  data for is left out rather than scored zero. So is `project` when the keys
+  differ (2026-12-30): nearly every pair differs, and counting it against them
+  hid ties across projects, such as the honors thesis and the Maltese plurals.
 - **Every presentation is its own item.** A paper and its posters and talks
   are separate items (a same-titled one is *drawn* orbiting its paper since
   2026-11-16 — see "Encoding and navigation"); the shared `project` key — and, where the key is

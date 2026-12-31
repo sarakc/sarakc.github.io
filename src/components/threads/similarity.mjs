@@ -123,9 +123,10 @@ export function scorePair(a, b, ctx, cfg = DEFAULTS) {
     parts.push({ signal, sim, weight: cfg.weights[signal], values })
   }
 
-  /* Sharing any one project key is the same work presented again. */
-  const pa = projectsOf(a), pb = projectsOf(b), common = sharedProjects(a, b)
-  add('project', pa.length && pb.length ? (common.length ? 1 : 0) : null, common)
+  /* Sharing any one project key is the same work presented again. Different
+     keys count for nothing, not against: nearly every pair differs. */
+  const common = sharedProjects(a, b)
+  add('project', common.length ? 1 : null, common)
 
   const t = cosine(ctx.titles.get(a.id), ctx.titles.get(b.id))
   add('title', t.sim, t.shared)
@@ -226,16 +227,18 @@ export function projectSuggestions(items, threshold = 0.5) {
   return out.sort((x, y) => y.title - x.title)
 }
 
-/* Plain words for why two items sit together, strongest reason first. */
+/* Plain words for why two items sit together, strongest reason first. The page
+   puts "linked by" before them, so a link made in the data is only named when
+   nothing else explains it: "linked by hand". */
 export function describeReasons(reasons, max = 3) {
   const words = []
   for (const r of reasons || []) {
     if (r.signal === 'project') words.push('same project')
     else if (r.signal === 'title') words.push('similar titles')
-    else if (r.signal === 'connects') words.push('linked')
-    else if (r.signal === 'year') continue
+    else if (r.signal === 'connects' || r.signal === 'year') continue
     else words.push(...r.values.map(v => tagLabel(v)))
     if (words.length >= max) break
   }
+  if (!words.length && (reasons || []).some(r => r.signal === 'connects')) words.push('hand')
   return [...new Set(words)].slice(0, max)
 }
