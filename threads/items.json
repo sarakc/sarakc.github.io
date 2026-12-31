@@ -159,7 +159,8 @@
         "inflection",
         "analogy",
         "language-contact",
-        "borrowing"
+        "borrowing",
+        "number"
       ],
       "languages": [
         "maltese"
@@ -373,7 +374,10 @@
       "tags": [
         "psycholinguistics",
         "multilingualism",
-        "agreement"
+        "agreement",
+        "number",
+        "inflection",
+        "morphology"
       ],
       "languages": [
         "english",
@@ -386,6 +390,9 @@
       ],
       "community": [
         "psycholinguistics"
+      ],
+      "connects": [
+        "court-sims-elsner-analogy-in-contact"
       ],
       "added": "2026-11-15"
     },
@@ -600,7 +607,8 @@
         "inflection",
         "analogy",
         "language-contact",
-        "borrowing"
+        "borrowing",
+        "number"
       ],
       "languages": [
         "maltese"
@@ -659,7 +667,8 @@
         "analogy",
         "language-contact",
         "borrowing",
-        "mutual-information"
+        "mutual-information",
+        "number"
       ],
       "languages": [
         "maltese"
@@ -690,7 +699,8 @@
         "inflection",
         "analogy",
         "language-contact",
-        "borrowing"
+        "borrowing",
+        "number"
       ],
       "languages": [
         "maltese"
